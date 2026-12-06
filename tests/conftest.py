@@ -39,4 +39,15 @@ def live(monkeypatch):
     if not live_up():
         pytest.skip("live model server not reachable")
     monkeypatch.setenv("WHISSLE_MODEL_SERVER", LIVE)
+    # A server started by `lulu-arc serve` requires its per-install token (~/.lulu/wms.json): the tests' scratch
+    # LULU_HOME does not have it, so pass the real one (or LULU_TEST_TOKEN) through.
+    import json
+    tok = os.environ.get("LULU_TEST_TOKEN")
+    if not tok:
+        try:
+            tok = json.loads((Path.home() / ".lulu" / "wms.json").read_text()).get("token", "")
+        except Exception:  # noqa: BLE001
+            tok = ""
+    if tok:
+        monkeypatch.setenv("WMS_TOKEN", tok)
     return LIVE
