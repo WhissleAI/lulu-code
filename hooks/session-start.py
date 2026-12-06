@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""SessionStart hook — loads user personality and archetype on session start.
-
-Fetches from the Lulu backend so your AI tool knows your communication
-style from the very first prompt.
+"""SessionStart hook — loads user personality and archetype on session start, and starts Lulu·Arc: makes sure the
+local model server is up (spawned detached when it is not), refreshes the code index in the background, and recalls
+the project's recent entities, notes and the session's open checklist.
 """
 
 import json
@@ -12,6 +11,8 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(__file__))
 from shared import BACKEND_URL, auth_headers, resolve_user_id
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def _fetch_json(url: str) -> dict:
@@ -24,9 +25,25 @@ def _fetch_json(url: str) -> dict:
         return {}
 
 
+def arc_context(data: dict) -> str:
+    try:
+        from lulu_arc.engine import on_session_start
+        return on_session_start(data).get("context", "")
+    except Exception as e:  # noqa: BLE001 - fail open
+        print(f"lulu arc: {e}", file=sys.stderr)
+        return ""
+
+
 def main():
+    try:
+        data = json.load(sys.stdin)
+    except Exception:  # noqa: BLE001
+        data = {}
+    arc = arc_context(data)
     user_id = resolve_user_id()
     if not user_id:
+        if arc:
+            print(arc)
         sys.exit(0)
 
     personality_data = _fetch_json(f"{BACKEND_URL}/personality/{user_id}")
@@ -59,6 +76,8 @@ def main():
 
     context = "[Lulu Profile] " + " | ".join(parts)
     print(context)
+    if arc:
+        print(arc)
     sys.exit(0)
 
 

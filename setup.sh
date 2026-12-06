@@ -11,6 +11,7 @@
 #   ./setup.sh --opencode       # OpenCode only
 #   ./setup.sh --mcp-only       # skip voice prerequisites + install
 #   ./setup.sh --voice-only     # skip MCP server installation
+#   ./setup.sh --no-arc         # skip Lulu·Arc (local Arc models: ledger, checklists, code RAG, director)
 #
 # Environment variables (skip prompts):
 #   WHISSLE_API_TOKEN, WHISSLE_USER_ID, WHISSLE_USER_NAME, WHISSLE_LOCATION
@@ -48,6 +49,7 @@ DO_OPENCODE=false
 INTERACTIVE=true
 SKIP_VOICE=false
 SKIP_MCP=false
+DO_ARC=true
 
 for arg in "$@"; do
   case "$arg" in
@@ -58,6 +60,7 @@ for arg in "$@"; do
     --opencode)       DO_OPENCODE=true; INTERACTIVE=false ;;
     --mcp-only)       SKIP_VOICE=true ;;
     --voice-only)     SKIP_MCP=true ;;
+    --no-arc)         DO_ARC=false ;;
     --help|-h)
       echo "Usage: ./setup.sh [flags]"
       echo ""
@@ -69,6 +72,7 @@ for arg in "$@"; do
       echo "  --opencode         OpenCode only"
       echo "  --mcp-only         Skip voice (claude-voice) setup"
       echo "  --voice-only       Skip MCP server setup"
+      echo "  --no-arc           Skip Lulu·Arc (local Arc models for coding)"
       echo ""
       echo "Sets up the Lulu MCP server (42 tools) and claude-voice"
       echo "(Alt+V voice dictation) for your AI coding tools."
@@ -222,8 +226,42 @@ if ! $SKIP_MCP; then
     exit 1
   }
   echo "$PIP_OUTPUT" | grep -v "^\[notice\]" | grep -v "^$" || true
-  ok "MCP server ready (42 tools)"
+  ok "MCP server ready (Lulu tools + Lulu·Arc tools)"
   echo ""
+
+  # ── Lulu·Arc: local Arc models (whissle-model-server) ───────────────────
+  if $DO_ARC; then
+    echo -e "${BOLD}2b. Lulu·Arc (local Arc models)${NC}"
+    echo ""
+    LULU_ARC="$VENV_DIR/bin/lulu-arc"
+    # The shared Whissle model server, installed natively (no Docker) into ~/.whissle: native engines built with
+    # CMake (or taken from an installed Outpost Luna), only the weights you pick downloaded, started now and at login.
+    ARC_ASSETS="${LULU_ARC_ASSETS:-}"
+    if [ -z "$ARC_ASSETS" ]; then
+      if $SKIP_VOICE; then ARC_ASSETS=minimal; else ARC_ASSETS=voice; fi
+      if [ -t 0 ]; then
+        echo "  Which local models?"
+        echo "    1) minimal  Arc Tagger + embedder (~35 MB): intent, checklists, memory, code search"
+        echo "    2) voice    + Arc Transcriber (~420 MB): speak to Claude Code / OpenCode"
+        echo "    3) full     + Steer TTS, Arc Sound"
+        echo -n "  Choice [$([ "$ARC_ASSETS" = voice ] && echo 2 || echo 1)]: "
+        read -r _c
+        case "$_c" in 1) ARC_ASSETS=minimal ;; 2) ARC_ASSETS=voice ;; 3) ARC_ASSETS=full ;; esac
+      fi
+    fi
+    ARC_AUTOSTART="--autostart"
+    [ "${LULU_ARC_AUTOSTART:-1}" = "0" ] && ARC_AUTOSTART=""
+    if "$LULU_ARC" install --assets "$ARC_ASSETS" $ARC_AUTOSTART; then
+      ok "Model server installed and up (~/.whissle; assets: $ARC_ASSETS)"
+      info "Indexing this repository's code in the background (lulu-arc index runs per project on session start)"
+    elif "$LULU_ARC" serve; then
+      ok "Model server up (development checkout)"
+    else
+      warn "Model server not installed. Run: $LULU_ARC install --assets minimal"
+      warn "Everything still works without it: rules + regex instead of Arc, no code vectors."
+    fi
+    echo ""
+  fi
 fi
 
 # ── Voice dependencies ──────────────────────────────────────────────────────
@@ -488,6 +526,13 @@ ENDJSON
     jq --argjson srv "$OPENCODE_MCP_JSON" \
       '.mcp.whissle = $srv' "$OPENCODE_CONFIG" > "$tmp" && mv "$tmp" "$OPENCODE_CONFIG"
     ok "OpenCode configured ($OPENCODE_CONFIG)"
+    if $DO_ARC; then
+      # Lulu·Arc plugin: the hooks' logic via `lulu-arc hook`, with the venv's lulu-arc path baked in.
+      OC_PLUGIN_DIR="$HOME/.config/opencode/plugin"
+      mkdir -p "$OC_PLUGIN_DIR"
+      sed "s#__LULU_ARC_BIN__#$VENV_DIR/bin/lulu-arc#" "$SCRIPT_DIR/opencode/lulu-arc.ts" > "$OC_PLUGIN_DIR/lulu-arc.ts"
+      ok "OpenCode plugin installed ($OC_PLUGIN_DIR/lulu-arc.ts)"
+    fi
   fi
 
   # ── Configure hooks (Claude Code only) ──────────────────────────────────
@@ -505,6 +550,10 @@ ENDJSON
 
     HOOK_PROMPT_CMD="$PROMPT_HOOK_CMD" \
     HOOK_SESSION_CMD="$SESSION_HOOK_CMD" \
+    HOOK_POST_CMD="$PYTHON $HOOKS_DIR/post-tool-use.py" \
+    HOOK_STOP_CMD="$PYTHON $HOOKS_DIR/stop.py" \
+    HOOK_END_CMD="$PYTHON $HOOKS_DIR/session-end.py" \
+    HOOKS_DIR="$HOOKS_DIR" DO_ARC="$DO_ARC" \
     SETTINGS_PATH="$CLAUDE_SETTINGS" \
     python3 -c "
 import json, os
@@ -520,13 +569,35 @@ except (FileNotFoundError, json.JSONDecodeError):
     settings = {}
 
 hooks = settings.setdefault('hooks', {})
-hooks['UserPromptSubmit'] = [{'hooks': [{'type': 'command', 'command': prompt_cmd, 'statusMessage': 'Lulu: reading emotion + intent...'}]}]
-hooks['SessionStart'] = [{'hooks': [{'type': 'command', 'command': session_cmd, 'statusMessage': 'Lulu: loading your personality...'}]}]
+hooks_dir = os.environ['HOOKS_DIR']
+arc = os.environ.get('DO_ARC') == 'true'
+
+def put(event, cmd, status, matcher=None, timeout=None):
+    # Replace only lulu-code's own entry for this event; keep every other hook the user has.
+    keep = [g for g in hooks.get(event, []) if not any(hooks_dir in h.get('command', '') for h in g.get('hooks', []))]
+    h = {'type': 'command', 'command': cmd, 'statusMessage': status}
+    if timeout:
+        h['timeout'] = timeout
+    g = {'hooks': [h]}
+    if matcher:
+        g['matcher'] = matcher
+    hooks[event] = keep + [g]
+
+put('UserPromptSubmit', prompt_cmd, 'Lulu: reading intent, entities, asks...' if arc else 'Lulu: reading emotion + intent...', timeout=10)
+put('SessionStart', session_cmd, 'Lulu: loading your profile + project memory...', timeout=15)
+if arc:
+    put('PostToolUse', os.environ['HOOK_POST_CMD'], 'Lulu: checklist evidence', matcher='Edit|Write|MultiEdit|NotebookEdit|Bash|Read|Grep|Glob|Task', timeout=5)
+    put('Stop', os.environ['HOOK_STOP_CMD'], 'Lulu: verifying the checklist...', timeout=5)
+    put('SessionEnd', os.environ['HOOK_END_CMD'], 'Lulu: saving', timeout=5)
 
 with open(settings_path, 'w') as f:
     json.dump(settings, f, indent=2)
 "
-    ok "Hooks configured (emotion/intent on every prompt, personality on session start)"
+    if $DO_ARC; then
+      ok "Hooks configured (Arc read-out + director on every prompt, checklist evidence, Stop verification, profile on start)"
+    else
+      ok "Hooks configured (emotion/intent on every prompt, personality on session start)"
+    fi
   fi
 
   echo ""
@@ -647,13 +718,22 @@ if ! $SKIP_MCP; then
   echo ""
   if $DO_CLAUDE_CODE; then
     echo "  Hooks (Claude Code):"
-    echo "    SessionStart  — loads your personality + archetype on every session"
-    echo "    PromptSubmit  — extracts emotion/intent from every typed prompt"
+    echo "    SessionStart  — loads your personality + archetype, project memory, starts the local models"
+    echo "    PromptSubmit  — Arc intent + entities, checklist, code pointers, director's approach"
+    if $DO_ARC; then
+      echo "    PostToolUse   — checklist evidence (edits, test runs), entity ledger"
+      echo "    Stop          — verifies the checklist (blocks once if asks have no evidence)"
+      echo "    SessionEnd    — refreshes the code index"
+    fi
     echo ""
   fi
   if $DO_OPENCODE; then
     echo "  OpenCode:"
-    echo "    MCP tools configured. Note: OpenCode does not support hooks."
+    if $DO_ARC; then
+      echo "    MCP tools + Lulu·Arc plugin (~/.config/opencode/plugin/lulu-arc.ts)."
+    else
+      echo "    MCP tools configured."
+    fi
     echo ""
   fi
   echo "    Restart your AI tool to pick up the new configuration."
@@ -665,6 +745,7 @@ if ! $SKIP_VOICE; then
   echo "    Run:  claude-voice"
   echo "    Keys: Alt+V to toggle recording"
   echo "    Pair: claude-voice --speakers alice,bob"
+  echo "    Local: claude-voice --local-ear   (on-device Arc Transcriber, biased to your project's names)"
   echo ""
 fi
 

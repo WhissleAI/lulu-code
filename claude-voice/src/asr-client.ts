@@ -21,9 +21,24 @@ export interface TranscriptSegment {
   speaker_embedding?: number[]
 }
 
+/** A name for the Arc ear's biasing list (whissle-model-server WS /v1/stream?ear=arc `context` message). */
+export interface EarName {
+  name: string
+  kind?: string
+  aliases?: string[]
+}
+
+/** True when `url` is a whissle-model-server ear (local Arc Transcriber), not the cloud ASR. */
+export function isArcEar(url: string): boolean {
+  return /\/v1\/stream(\?|$)/.test(url)
+}
+
 export class AsrStreamClient {
   private ws: WebSocket | null = null
   private url: string
+  private local: boolean
+  private names: EarName[]
+  private lastArc: Record<string, any> | null = null
   private language: string
   private sampleRate: number
   private endResolve: (() => void) | null = null
@@ -33,10 +48,13 @@ export class AsrStreamClient {
 
   private token: string
 
-  constructor(opts?: { url?: string; language?: string; sampleRate?: number; token?: string }) {
+  constructor(opts?: { url?: string; language?: string; sampleRate?: number; token?: string; names?: EarName[] }) {
     const base = opts?.url ?? process.env.WHISSLE_ASR_URL ?? "wss://api.whissle.ai/asr/stream"
-    this.token = opts?.token ?? process.env.WHISSLE_AUTH_TOKEN ?? ""
-    this.url = this.token ? `${base}?token=${encodeURIComponent(this.token)}` : base
+    this.local = isArcEar(base)
+    this.names = opts?.names ?? []
+    // The local ear authenticates with the model server's per-install token in a header, never in the URL.
+    this.token = this.local ? (opts?.token ?? process.env.WMS_TOKEN ?? "") : (opts?.token ?? process.env.WHISSLE_AUTH_TOKEN ?? "")
+    this.url = this.token && !this.local ? `${base}?token=${encodeURIComponent(this.token)}` : base
     this.language = opts?.language ?? process.env.WHISSLE_ASR_LANGUAGE ?? "en"
     this.sampleRate = opts?.sampleRate ?? 16000
   }
@@ -52,7 +70,10 @@ export class AsrStreamClient {
         return
       }
 
-      const ws = new WebSocket(this.url)
+      // Node's WebSocket (undici) accepts headers as a non-standard init option.
+      const ws = this.local && this.token
+        ? new (WebSocket as any)(this.url, { headers: { "x-wms-token": this.token } }) as WebSocket
+        : new WebSocket(this.url)
       ws.binaryType = "arraybuffer"
 
       const timeout = setTimeout(() => {
@@ -73,6 +94,10 @@ export class AsrStreamClient {
         if (typeof ev.data !== "string") return
         try {
           const msg = JSON.parse(ev.data)
+          if (this.local) {
+            this.handleEar(msg)
+            return
+          }
           if (msg.type === "transcript") {
             this.onTranscript?.({
               text: msg.text ?? "",
@@ -109,7 +134,38 @@ export class AsrStreamClient {
     })
   }
 
+  /** The Arc ear's messages -> the same TranscriptSegment flow the cloud ASR feeds. */
+  private handleEar(msg: Record<string, any>): void {
+    switch (msg.t) {
+      case "ear":
+        if (msg.available === false) this.onError?.(new Error(`Local Arc ear unavailable: ${msg.reason ?? "unknown"}`))
+        break
+      case "arc":
+        this.lastArc = msg
+        break
+      case "words": {
+        const arc = this.lastArc ?? {}
+        const act = typeof arc.act === "string" ? arc.act : Array.isArray(arc.act) ? arc.act[0] : undefined
+        this.onTranscript?.({
+          text: msg.text ?? "",
+          is_final: msg.final === true,
+          metadata: msg.final ? { intent: act } : undefined,
+        })
+        if (msg.final) this.lastArc = null
+        break
+      }
+      case "error":
+        this.onError?.(new Error(msg.message ?? msg.code ?? "Arc ear error"))
+        break
+    }
+  }
+
   private sendConfig(): void {
+    if (this.local) {
+      // Bias the ear toward this project's vocabulary: symbols, files, people from the Lulu ledger.
+      if (this.names.length) this.ws?.send(JSON.stringify({ t: "context", names: this.names.slice(0, 80) }))
+      return
+    }
     this.ws?.send(
       JSON.stringify({
         type: "config",
@@ -133,7 +189,7 @@ export class AsrStreamClient {
     if (!this.connected || !this.ws) return Promise.resolve()
     return new Promise((resolve) => {
       this.endResolve = resolve
-      this.ws!.send(JSON.stringify({ type: "end" }))
+      this.ws!.send(JSON.stringify(this.local ? { t: "stop" } : { type: "end" }))
       setTimeout(() => {
         this.endResolve?.()
         this.endResolve = null
