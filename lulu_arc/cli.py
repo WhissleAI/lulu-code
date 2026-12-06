@@ -67,13 +67,45 @@ def link_models(quiet: bool = False) -> Path:
 def server_env(port: int, token: str) -> dict:
     env = dict(os.environ)
     m = link_models(quiet=True)
+    # The shared base server: every registered app (WMS_APPS unset), the server's own data dir (~/.whissle/wms) so
+    # every local app's director learns in one place. Override either through the environment.
     env.update({"WMS_PROFILE": "local", "WMS_MODELS_DIR": str(m), "WMS_TOKEN": token, "OS_TTS": "off",
-                "STEER_TTS": env.get("STEER_TTS", "off"), "WMS_DATA_DIR": str(paths.home() / "wms-data"),
-                "WMS_APPS": env.get("WMS_APPS", "lulu-code")})
+                "STEER_TTS": env.get("STEER_TTS", "off")})
     if (LUNA_APP / "libarc.dylib").exists():
         env.setdefault("ARC_LIB", str(LUNA_APP / "libarc.dylib"))
         env.setdefault("ARCTAG_LIB", str(LUNA_APP / "libarctag.dylib"))
+    recipe = _find_recipe()
+    if recipe and "WMS_DIRECTOR_RECIPE" not in env:
+        env["WMS_DIRECTOR_RECIPE"] = str(recipe)
+    py = _torch_python()
+    if py and "WMS_TRAIN_PYTHON" not in env:
+        env["WMS_TRAIN_PYTHON"] = py
     return env
+
+
+def _find_recipe() -> Path | None:
+    """PromptingNemo-private recipes/app_director (full per-user retrains): LULU_DIRECTOR_RECIPE or a sibling checkout."""
+    base = Path.home() / "Desktop/work/whissle"
+    for c in (os.environ.get("LULU_DIRECTOR_RECIPE"), base / "PromptingNemo-private/recipes/app_director",
+              base / "wt-pn-app-director/recipes/app_director"):
+        if c and (Path(c) / "auto.py").exists():
+            return Path(c)
+    return None
+
+
+def _torch_python() -> str | None:
+    """A Python that can import torch, for the server's full retrains (its own venv has no torch)."""
+    import shutil
+    import subprocess
+    for c in (os.environ.get("LULU_TRAIN_PYTHON"), shutil.which("python3"), shutil.which("python")):
+        if not c:
+            continue
+        try:
+            if subprocess.run([c, "-c", "import torch"], capture_output=True, timeout=30).returncode == 0:
+                return c
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return None
 
 
 def cmd_serve(a) -> int:
