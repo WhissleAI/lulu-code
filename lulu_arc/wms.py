@@ -3,8 +3,9 @@
 Every call fails open: a server that is down, slow or missing a model returns None and the caller carries on without
 it. Timeouts are short because a hook blocks the user's Enter key.
 
-Discovery: WHISSLE_MODEL_SERVER (e.g. http://127.0.0.1:8100), else ~/.lulu/wms.json written by `lulu-arc serve`
-({"url", "token"}), else http://127.0.0.1:8100. Token: WMS_TOKEN, else the one in wms.json.
+Discovery: WHISSLE_MODEL_SERVER (e.g. http://127.0.0.1:8100), else ~/.whissle/server.json (the shared install,
+written by whissle-model-server's install.py: every local Whissle app uses the same server), else ~/.lulu/wms.json
+(older `lulu-arc serve` runs), else http://127.0.0.1:8100. Token: WMS_TOKEN, else the one in that file.
 """
 from __future__ import annotations
 
@@ -18,11 +19,16 @@ HOME = Path(os.environ.get("LULU_HOME") or Path.home() / ".lulu")
 APP = "lulu-code"
 
 
+WHISSLE_HOME = Path(os.environ.get("WHISSLE_HOME") or Path.home() / ".whissle")
+
+
 def _conf() -> dict:
-    try:
-        return json.loads((HOME / "wms.json").read_text())
-    except Exception:  # noqa: BLE001
-        return {}
+    for f in (WHISSLE_HOME / "server.json", HOME / "wms.json"):
+        try:
+            return json.loads(f.read_text())
+        except Exception:  # noqa: BLE001
+            continue
+    return {}
 
 
 def base_url() -> str:

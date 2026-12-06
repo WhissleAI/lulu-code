@@ -31,9 +31,16 @@ LUNA_APP = Path("/Applications/Outpost Luna.app/Contents/Resources/native")
 LUNA_ASSETS = Path.home() / "Library/Application Support/Outpost Luna/assets"
 
 
+WMS_GIT = "WhissleAI/whissle-model-server"
+WMS_SRC = wms.WHISSLE_HOME / "src" / "whissle-model-server"
+
+
 def find_wms() -> Path | None:
-    cands = [os.environ.get("LULU_WMS_REPO"), str(Path.home() / "Desktop/work/whissle/whissle-model-server"),
-             str(paths.home() / "whissle-model-server")]
+    """A whissle-model-server checkout (the folder holding whissle_model_server/ and install.py): LULU_WMS_REPO, the
+    shared install's own copy (~/.whissle/src), a developer checkout, or an installed package."""
+    cands = [os.environ.get("LULU_WMS_REPO"), str(WMS_SRC / "wms"),
+             _installed_repo(), str(Path.home() / "Desktop/work/whissle/whissle-model-server-repo/wms"),
+             str(Path.home() / "Desktop/work/whissle/whissle-model-server"), str(paths.home() / "whissle-model-server")]
     for c in cands:
         if c and (Path(c) / "whissle_model_server" / "__main__.py").exists():
             return Path(c)
@@ -45,6 +52,43 @@ def find_wms() -> Path | None:
     except Exception:  # noqa: BLE001
         pass
     return None
+
+
+def _installed_repo() -> str | None:
+    try:
+        return json.loads((wms.WHISSLE_HOME / "server.json").read_text()).get("repo")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def cmd_install(a) -> int:
+    """Install the shared Whissle model server natively (no Docker): fetch its code if needed, then its own
+    install.py builds the native engines, downloads the chosen weights, writes ~/.whissle/server.json, starts it."""
+    repo = find_wms()
+    if repo is None or not (repo / "install.py").exists():
+        WMS_SRC.parent.mkdir(parents=True, exist_ok=True)
+        print(f"fetching whissle-model-server into {WMS_SRC}")
+        import shutil
+        if shutil.which("gh"):
+            cmd = ["gh", "repo", "clone", WMS_GIT, str(WMS_SRC), "--", "--depth", "1"]
+        else:
+            cmd = ["git", "clone", "--depth", "1", f"https://github.com/{WMS_GIT}.git", str(WMS_SRC)]
+        if WMS_SRC.exists():
+            cmd = ["git", "-C", str(WMS_SRC), "pull", "--ff-only"]
+        if subprocess.run(cmd).returncode != 0:
+            print(f"could not fetch {WMS_GIT} (it needs WhissleAI access: `gh auth login`), or set LULU_WMS_REPO",
+                  file=sys.stderr)
+            return 2
+        repo = WMS_SRC / "wms"
+    cmd = [sys.executable if sys.version_info >= (3, 11) else "python3", str(repo / "install.py"),
+           "--assets", a.assets, "-y"]
+    if a.autostart:
+        cmd.append("--autostart")
+    recipe = _find_recipe()
+    env = {**os.environ}
+    if recipe:
+        env.setdefault("WMS_DIRECTOR_RECIPE", str(recipe))
+    return subprocess.run(cmd, env=env).returncode
 
 
 def link_models(quiet: bool = False) -> Path:
@@ -113,6 +157,27 @@ def cmd_serve(a) -> int:
         if not a.quiet:
             print(f"model server already up at {wms.base_url()}")
         return 0
+    installed = {}
+    try:
+        installed = json.loads((wms.WHISSLE_HOME / "server.json").read_text())
+    except Exception:  # noqa: BLE001
+        pass
+    if installed.get("launcher") and Path(installed["launcher"]).exists():
+        # The shared install (install.py): start its launcher, the same server every local app uses.
+        logd = wms.WHISSLE_HOME / "logs"
+        logd.mkdir(parents=True, exist_ok=True)
+        with open(logd / "server.out", "ab") as lf:
+            p = subprocess.Popen([installed["launcher"]], stdout=lf, stderr=lf, stdin=subprocess.DEVNULL,
+                                 start_new_session=True)
+        if a.quiet:
+            return 0
+        for _ in range(90):
+            if wms.health(timeout=0.5):
+                print(f"model server up at {installed['url']} (pid {p.pid})")
+                return 0
+            time.sleep(0.5)
+        print(f"started (pid {p.pid}); not healthy yet, see {logd}")
+        return 1
     repo = find_wms()
     if not repo:
         print("whissle-model-server not found: set LULU_WMS_REPO to its checkout", file=sys.stderr)
@@ -194,6 +259,22 @@ def _spoken(sym: str) -> str:
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", sym).replace("_", " ").replace("-", " ").lower().strip()
 
 
+def cmd_secrets(a) -> int:
+    from lulu_arc.secrets import Vault
+    v = Vault(a.cwd)
+    if a.action == "add":
+        import getpass
+        val = sys.stdin.readline().strip() if not sys.stdin.isatty() else getpass.getpass(f"{a.names[0]}: ")
+        print("stored" if val and v.put(a.names[0], val, "cli") else "not stored")
+    elif a.action == "apply":
+        print(json.dumps(v.apply(a.file, a.names or None)))
+    elif a.action == "forget":
+        print(json.dumps({"forgot": [n for n in a.names if v.forget(n)]}))
+    else:
+        print(json.dumps({"held": v.names(), "missing": v.missing(a.file), "wanted": v.wanted()}, indent=1))
+    return 0
+
+
 def cmd_names(a) -> int:
     """The project's vocabulary for the Arc ear's biasing list (claude-voice --local-ear): top ledger symbols,
     file stems and people, with their spoken forms as aliases."""
@@ -233,6 +314,16 @@ def main(argv=None) -> int:
     s.add_argument("--port", type=int, default=int(os.environ.get("LULU_WMS_PORT", 8100)))
     s.add_argument("--quiet", action="store_true")
     s.set_defaults(fn=cmd_serve)
+    s = sub.add_parser("install", help="install the shared Whissle model server natively (no Docker)")
+    s.add_argument("--assets", default="minimal", help="minimal | voice | full | comma list (tagger,embedder,ear,...)")
+    s.add_argument("--autostart", action="store_true", help="start it at login")
+    s.set_defaults(fn=cmd_install)
+    s = sub.add_parser("secrets", help="project keys held in the keychain: list | add NAME | apply | forget NAME")
+    s.add_argument("action", choices=["list", "add", "apply", "forget"])
+    s.add_argument("names", nargs="*")
+    s.add_argument("--file", default=".env")
+    s.add_argument("--cwd", default=os.getcwd())
+    s.set_defaults(fn=cmd_secrets)
     sub.add_parser("link-models").set_defaults(fn=lambda a: (print(link_models()), 0)[1])
     s = sub.add_parser("status")
     s.add_argument("--cwd", default=os.getcwd())

@@ -1272,5 +1272,21 @@ async def lulu_director_stats() -> str:
     return json.dumps(s, indent=1) if s is not None else "director unavailable (model server down or older version)"
 
 
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def lulu_secrets(action: str = "list", file: str = ".env", names: str = "", cwd: str = "") -> str:
+    """Project secrets Lulu holds in the OS keychain (caught when the user pasted them). Values are never returned.
+    action: list (held names, which the env file lacks, which .env.example wants) | apply (append the held keys missing
+    from `file`, default .env, chmod 600, add it to .gitignore; `names` = comma list to limit) | forget (names).
+    Use apply instead of writing key values yourself."""
+    from lulu_arc.secrets import Vault
+    v = Vault(cwd or None)
+    sel = [n.strip() for n in names.split(",") if n.strip()] or None
+    if action == "apply":
+        return json.dumps(v.apply(file, sel))
+    if action == "forget":
+        return json.dumps({"forgot": [n for n in (sel or []) if v.forget(n)]})
+    return json.dumps({"held": v.names(), "missing_in_" + file: v.missing(file), "wanted_by_example": v.wanted()})
+
+
 if __name__ == "__main__":
     mcp.run(transport=_transport)

@@ -234,12 +234,30 @@ if ! $SKIP_MCP; then
     echo -e "${BOLD}2b. Lulu·Arc (local Arc models)${NC}"
     echo ""
     LULU_ARC="$VENV_DIR/bin/lulu-arc"
-    "$LULU_ARC" link-models || true
-    if "$LULU_ARC" serve; then
-      ok "Model server up (Arc Tagger, Arc Transcriber, embedder; director when the server has it)"
+    # The shared Whissle model server, installed natively (no Docker) into ~/.whissle: native engines built with
+    # CMake (or taken from an installed Outpost Luna), only the weights you pick downloaded, started now and at login.
+    ARC_ASSETS="${LULU_ARC_ASSETS:-}"
+    if [ -z "$ARC_ASSETS" ]; then
+      if $SKIP_VOICE; then ARC_ASSETS=minimal; else ARC_ASSETS=voice; fi
+      if [ -t 0 ]; then
+        echo "  Which local models?"
+        echo "    1) minimal  Arc Tagger + embedder (~35 MB): intent, checklists, memory, code search"
+        echo "    2) voice    + Arc Transcriber (~420 MB): speak to Claude Code / OpenCode"
+        echo "    3) full     + Steer TTS, Arc Sound"
+        echo -n "  Choice [$([ "$ARC_ASSETS" = voice ] && echo 2 || echo 1)]: "
+        read -r _c
+        case "$_c" in 1) ARC_ASSETS=minimal ;; 2) ARC_ASSETS=voice ;; 3) ARC_ASSETS=full ;; esac
+      fi
+    fi
+    ARC_AUTOSTART="--autostart"
+    [ "${LULU_ARC_AUTOSTART:-1}" = "0" ] && ARC_AUTOSTART=""
+    if "$LULU_ARC" install --assets "$ARC_ASSETS" $ARC_AUTOSTART; then
+      ok "Model server installed and up (~/.whissle; assets: $ARC_ASSETS)"
       info "Indexing this repository's code in the background (lulu-arc index runs per project on session start)"
+    elif "$LULU_ARC" serve; then
+      ok "Model server up (development checkout)"
     else
-      warn "Model server not started. Set LULU_WMS_REPO to a whissle-model-server checkout and run: $LULU_ARC serve"
+      warn "Model server not installed. Run: $LULU_ARC install --assets minimal"
       warn "Everything still works without it: rules + regex instead of Arc, no code vectors."
     fi
     echo ""

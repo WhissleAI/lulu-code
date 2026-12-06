@@ -58,7 +58,9 @@ def redact(text: str, arc: dict) -> str:
     for _, _, tx in arc.get("pii") or []:
         if tx:
             text = text.replace(tx, "<pii>")
-    return re.sub(r"\b(?:sk|pk|ghp|gho|xox[abp]|wh|AKIA)[-_A-Za-z0-9]{12,}\b", "<secret>", text)
+    from lulu_arc.secrets import mask
+    return re.sub(r"\b(?:sk|pk|ghp|gho|xox[abp]|wh|AKIA)[-_A-Za-z0-9]{12,}\b", "<secret>",
+                  re.sub(r"<secret:[A-Z0-9_]+>", "<secret>", mask(text)))
 
 
 def tokens_of(text: str) -> list[str]:

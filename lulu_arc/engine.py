@@ -11,6 +11,7 @@ Fails open everywhere: no model server, no director route, no git, a broken sess
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -18,7 +19,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import checklist, events, rag, session, wms
+from . import checklist, events, rag, secrets, session, wms
 from .ledger import Ledger
 from .paths import local_user
 from .signals import extract
@@ -104,6 +105,16 @@ def on_prompt(data: dict, client: str = "claude-code") -> dict:
     emotion = sh.infer_emotion(prompt)[0] if sh else "NEUTRAL"
     voice = "<!-- voice:" in prompt
 
+    # Keys pasted in the prompt go to the OS keychain, and every local copy below (ledger, checklist, director log,
+    # session file) sees only <secret:NAME>.
+    held_new = []
+    try:
+        held_new = secrets.Vault(cwd).capture(prompt)
+    except Exception:  # noqa: BLE001
+        pass
+    found = secrets.detect(prompt)
+    if found:
+        prompt = secrets.mask(prompt, found)
     tag = wms.tag(prompt)
     sig = extract(prompt)
     ents = sig.entities()
@@ -180,6 +191,9 @@ def on_prompt(data: dict, client: str = "claude-code") -> dict:
     if rag_hits:
         parts.append("code: " + ", ".join(f"{h['path']}:{h['start']}-{h['end']}" + (f" ({h['defs'][:40]})" if h["defs"]
                                          else "") for h in rag_hits))
+    if held_new:
+        parts.append(f"secrets stored in the keychain for this project: {', '.join(held_new)}. Never write their values "
+                     "into code, commits or logs; to put them in .env call mcp lulu_secrets(action='apply')")
     mode, tool = _route_non_coding(prompt, sig, tag)
     if mode and tool:
         parts.append(f"non-coding ({mode}): use mcp__whissle__{tool}, not Bash or web search")
@@ -229,7 +243,17 @@ def on_post_tool(data: dict) -> dict:
         except Exception:  # noqa: BLE001
             pass
     wms.director_step(local_user(), sid, events.tool_event(tool, ev["ok"], ev["files"]), timeout=0.4)
-    return {"context": None, "changed": ev["changed"]}
+    ctx = None
+    if not ev["ok"] and tool == "Bash":
+        try:
+            v = secrets.Vault(data.get("cwd") or st.get("cwd"))
+            need = secrets.mentioned_missing(json.dumps(resp, default=str)[-6000:], v.missing())
+            if need:
+                ctx = (f"[Lulu·Arc] that failure names {', '.join(need)}, which Lulu holds for this project but .env "
+                       "lacks: call mcp lulu_secrets(action='apply') to write them into .env, then re-run")
+        except Exception:  # noqa: BLE001
+            pass
+    return {"context": ctx, "changed": ev["changed"]}
 
 
 def on_stop(data: dict) -> dict:
@@ -284,6 +308,16 @@ def on_session_start(data: dict) -> dict:
             parts.append("recent: " + ", ".join(v for _, v, _ in top))
         if facts:
             parts.append("project notes: " + "; ".join(t[:100] for _, _, t in facts))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        v = secrets.Vault(cwd)
+        held = v.names()
+        if held:
+            want = set(v.wanted())
+            miss = [n for n in v.missing() if not want or n in want]
+            parts.append("secrets held (keychain): " + ", ".join(held) +
+                         (f"; not in .env: {', '.join(miss)} (mcp lulu_secrets action=apply)" if miss else ""))
     except Exception:  # noqa: BLE001
         pass
     st = session.load(sid)

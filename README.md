@@ -106,18 +106,27 @@ repository. Text written to logs is redacted first: Arc's private-name, contact 
 token-shaped strings become `<secret>`. The only cloud call is the existing Lulu profile log, and only when a
 Whissle token is configured.
 
+**Keys you paste.** `OPENAI_API_KEY=sk-...` (or a bare key of a known format) in a prompt goes to the macOS
+Keychain (a 0600 file elsewhere) under this project; every local copy (ledger, checklist, director log) sees only
+`<secret:NAME>`. When the project runs, `lulu_secrets(action="apply")` appends the held keys missing from `.env`
+(existing lines untouched, chmod 600, added to `.gitignore`) and returns names only, so the model never retypes a
+value. SessionStart lists keys `.env.example` wants that `.env` lacks; a failed command naming a held key gets a
+one-line hint. The prompt itself has already gone to the model provider: Lulu stops further copies, it cannot unsend.
+
 **Run it.**
 
 ```bash
 ./setup.sh --claude-code            # or --opencode: also installs ~/.config/opencode/plugin/lulu-arc.ts
-lulu-arc serve                      # start the local model server (links Outpost Luna's models when installed)
+lulu-arc install --assets minimal   # the shared Whissle model server, native, into ~/.whissle (setup.sh does this)
+lulu-arc serve                      # start it if it is not running
+lulu-arc secrets list|apply|add NAME|forget NAME
 lulu-arc status                     # models, index, director numbers
 lulu-arc index                      # (re)index this repository now
 LULU_VERIFY=note claude             # Stop never blocks (block | note | off)
 ```
 
 The MCP tools are `lulu_recall`, `lulu_entities`, `lulu_checklist`, `lulu_search_code`, `lulu_transcribe` and
-`lulu_director_stats`. Everything fails open: with no model server you get the rules, the regex signals and FTS-only
+`lulu_director_stats`, `lulu_secrets`. Everything fails open: with no model server you get the rules, the regex signals and FTS-only
 code search. Hooks take about 80–220 ms.
 
 ## Install

@@ -15,12 +15,14 @@ def lulu_home(tmp_path, monkeypatch):
     asks for the live one."""
     monkeypatch.setenv("LULU_HOME", str(tmp_path / "lulu"))
     monkeypatch.setenv("LULU_AUTOSTART", "0")
+    monkeypatch.setenv("LULU_SECRETS_BACKEND", "file")      # never the real keychain
     monkeypatch.setenv("WHISSLE_API_TOKEN", "")
     monkeypatch.setenv("WHISSLE_USER_ID", "")
     monkeypatch.setenv("LULU_USER", "test-user")
     monkeypatch.setenv("WHISSLE_MODEL_SERVER", "http://127.0.0.1:9")
     import lulu_arc.wms as wms
     monkeypatch.setattr(wms, "HOME", tmp_path / "lulu")
+    monkeypatch.setattr(wms, "WHISSLE_HOME", tmp_path / "whissle")   # never this machine's shared install
     yield tmp_path / "lulu"
 
 
@@ -45,7 +47,11 @@ def live(monkeypatch):
     tok = os.environ.get("LULU_TEST_TOKEN")
     if not tok:
         try:
-            tok = json.loads((Path.home() / ".lulu" / "wms.json").read_text()).get("token", "")
+            tok = ""
+            for f in (Path.home() / ".whissle" / "server.json", Path.home() / ".lulu" / "wms.json"):
+                if f.exists():
+                    tok = json.loads(f.read_text()).get("token", "")
+                    break
         except Exception:  # noqa: BLE001
             tok = ""
     if tok:
