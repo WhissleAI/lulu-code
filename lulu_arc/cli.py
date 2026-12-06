@@ -64,6 +64,9 @@ def cmd_install(a) -> int:
     """Install the shared Whissle model server natively (no Docker): fetch its code if needed, then its own
     install.py builds the native engines, downloads the chosen weights, writes ~/.whissle/server.json, starts it."""
     repo = find_wms()
+    if repo is not None and WMS_SRC in repo.parents and (WMS_SRC / ".git").exists():
+        # Lulu's own copy of the server: bring it up to date before (re)installing.
+        subprocess.run(["git", "-C", str(WMS_SRC), "pull", "-q", "--ff-only"])
     if repo is None or not (repo / "install.py").exists():
         WMS_SRC.parent.mkdir(parents=True, exist_ok=True)
         print(f"fetching whissle-model-server into {WMS_SRC}")
@@ -276,6 +279,17 @@ def cmd_secrets(a) -> int:
     return 0
 
 
+def cmd_import(a) -> int:
+    from lulu_arc import importer
+    r = importer.run(dry_run=a.dry_run, include_active=a.include_active, capture_secrets=a.capture_secrets,
+                     project=a.project, limit=a.limit, fit=not a.no_fit)
+    fit = r.pop("fit", None)
+    print(json.dumps(r, default=str))
+    if fit is not None:
+        print(json.dumps(fit, indent=1, default=str))
+    return 0 if "error" not in r else 1
+
+
 def cmd_names(a) -> int:
     """The project's vocabulary for the Arc ear's biasing list (claude-voice --local-ear): top ledger symbols,
     file stems and people, with their spoken forms as aliases."""
@@ -317,7 +331,8 @@ def main(argv=None) -> int:
     s.set_defaults(fn=cmd_serve)
     s = sub.add_parser("install", help="install the shared Whissle model server natively (no Docker)")
     s.add_argument("--assets", default="minimal", help="minimal | voice | full | comma list (tagger,embedder,ear,...)")
-    s.add_argument("--autostart", action="store_true", help="start it at login")
+    s.add_argument("--autostart", action="store_true",
+                   help="always on (start at login); default: on demand, runs while a coding session is open")
     s.add_argument("--ref", default="", help="whissle-model-server branch/tag to fetch (default: its default branch; "
                    "env LULU_WMS_REF)")
     s.set_defaults(fn=cmd_install)
@@ -327,6 +342,14 @@ def main(argv=None) -> int:
     s.add_argument("--file", default=".env")
     s.add_argument("--cwd", default=os.getcwd())
     s.set_defaults(fn=cmd_secrets)
+    s = sub.add_parser("import", help="learn from the Claude Code sessions already on this machine")
+    s.add_argument("--dry-run", action="store_true", help="count only, change nothing")
+    s.add_argument("--include-active", action="store_true", help="also sessions written to in the last 10 minutes")
+    s.add_argument("--capture-secrets", action="store_true", help="put keys found in old prompts in the keychain")
+    s.add_argument("--project", default="", help="only ~/.claude/projects folders containing this text")
+    s.add_argument("--limit", type=int, default=0, help="only the N most recent sessions")
+    s.add_argument("--no-fit", action="store_true", help="do not fit the personal adapter afterwards")
+    s.set_defaults(fn=cmd_import)
     sub.add_parser("link-models").set_defaults(fn=lambda a: (print(link_models()), 0)[1])
     s = sub.add_parser("status")
     s.add_argument("--cwd", default=os.getcwd())

@@ -115,7 +115,11 @@ def on_prompt(data: dict, client: str = "claude-code") -> dict:
     found = secrets.detect(prompt)
     if found:
         prompt = secrets.mask(prompt, found)
+    if not wms.lease_has(sid):    # a session that started before Lulu·Arc was installed, or after a server restart
+        wms.lease_add(sid)
     tag = wms.tag(prompt)
+    if tag is None:
+        ensure_server()           # down (idle exit, reboot): start it; this turn falls back to the rules
     sig = extract(prompt)
     ents = sig.entities()
     try:
@@ -291,6 +295,7 @@ def ensure_server(spawn: bool = True) -> bool:
 def on_session_start(data: dict) -> dict:
     sid = data.get("session_id") or "default"
     cwd = data.get("cwd") or os.getcwd()
+    wms.lease_add(sid)            # this session needs the model server: it runs while any session holds a lease
     up = ensure_server()
     try:
         if rag.stale(cwd):
@@ -328,7 +333,9 @@ def on_session_start(data: dict) -> dict:
 
 
 def on_session_end(data: dict) -> dict:
-    """Prune session files older than 30 days; refresh the code index in the background."""
+    """Drop this session's lease (the server exits 60 s after the last one); prune session files older than 30
+    days; refresh the code index in the background."""
+    wms.lease_drop(data.get("session_id") or "default")
     cutoff = time.time() - 30 * 86400
     try:
         for p in (wms.HOME / "sessions").glob("*.json"):

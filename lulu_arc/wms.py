@@ -81,3 +81,65 @@ def director_outcome(user: str, turn_id: str, label: dict | None = None, reward:
 def director_stats(user: str = "", timeout: float = 1.0):
     q = f"?user={user}" if user else ""
     return _req("GET", f"/v1/director/{APP}/stats{q}", timeout=timeout)
+
+
+# -- on-demand lifetime: a lease per client session (the server exits after the last one; whissle-model-server
+#    leases.py). The lease holds the pid of the client (claude / opencode), so a crashed session stops counting.
+CLIENTS = ("claude", "opencode", "bun", "node")
+
+
+def leases_dir() -> Path:
+    d = _conf().get("leases_dir")
+    return Path(d) if d else WHISSLE_HOME / "wms" / "leases"
+
+
+def _lease_file(session: str) -> Path:
+    import re
+    return leases_dir() / ("lulu-code-" + re.sub(r"[^A-Za-z0-9_.-]", "_", session or "default")[:80] + ".json")
+
+
+def client_pid() -> int:
+    """The coding client this hook runs under: the nearest ancestor named claude / opencode (bun, node), else the
+    grandparent (hooks run as client -> sh -> python)."""
+    import subprocess
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,comm="], capture_output=True, text=True,
+                             timeout=2).stdout
+    except (OSError, subprocess.SubprocessError):
+        return os.getppid()
+    tree = {}
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            tree[int(parts[0])] = (int(parts[1]), os.path.basename(parts[2].strip()))
+    pid, chain = os.getpid(), []
+    for _ in range(12):
+        if pid not in tree or pid <= 1:
+            break
+        chain.append(pid)
+        if tree[pid][1].lower() in CLIENTS:
+            return pid
+        pid = tree[pid][0]
+    return chain[2] if len(chain) > 2 else os.getppid()
+
+
+def lease_add(session: str, pid: int | None = None) -> Path | None:
+    try:
+        f = _lease_file(session)
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(json.dumps({"pid": pid or client_pid(), "app": APP, "session": session}))
+        return f
+    except OSError:
+        return None
+
+
+def lease_has(session: str) -> bool:
+    return _lease_file(session).exists()
+
+
+def lease_drop(session: str) -> None:
+    try:
+        _lease_file(session).unlink()
+    except OSError:
+        pass
+
