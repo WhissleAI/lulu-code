@@ -37,10 +37,9 @@ WMS_SRC = wms.WHISSLE_HOME / "src" / "whissle-model-server"
 
 def find_wms() -> Path | None:
     """A whissle-model-server checkout (the folder holding whissle_model_server/ and install.py): LULU_WMS_REPO, the
-    shared install's own copy (~/.whissle/src), a developer checkout, or an installed package."""
-    cands = [os.environ.get("LULU_WMS_REPO"), str(WMS_SRC / "wms"),
-             _installed_repo(), str(Path.home() / "Desktop/work/whissle/whissle-model-server-repo/wms"),
-             str(Path.home() / "Desktop/work/whissle/whissle-model-server"), str(paths.home() / "whissle-model-server")]
+    shared install's repo, its own copy (~/.whissle/src), or an installed package. Developers point LULU_WMS_REPO
+    at their checkout's wms/ folder."""
+    cands = [os.environ.get("LULU_WMS_REPO"), _installed_repo(), str(WMS_SRC / "wms")]
     for c in cands:
         if c and (Path(c) / "whissle_model_server" / "__main__.py").exists():
             return Path(c)
@@ -69,10 +68,12 @@ def cmd_install(a) -> int:
         WMS_SRC.parent.mkdir(parents=True, exist_ok=True)
         print(f"fetching whissle-model-server into {WMS_SRC}")
         import shutil
+        ref = a.ref or os.environ.get("LULU_WMS_REF") or ""
+        br = ["--branch", ref] if ref else []
         if shutil.which("gh"):
-            cmd = ["gh", "repo", "clone", WMS_GIT, str(WMS_SRC), "--", "--depth", "1"]
+            cmd = ["gh", "repo", "clone", WMS_GIT, str(WMS_SRC), "--", "--depth", "1", *br]
         else:
-            cmd = ["git", "clone", "--depth", "1", f"https://github.com/{WMS_GIT}.git", str(WMS_SRC)]
+            cmd = ["git", "clone", "--depth", "1", *br, f"https://github.com/{WMS_GIT}.git", str(WMS_SRC)]
         if WMS_SRC.exists():
             cmd = ["git", "-C", str(WMS_SRC), "pull", "--ff-only"]
         if subprocess.run(cmd).returncode != 0:
@@ -317,6 +318,8 @@ def main(argv=None) -> int:
     s = sub.add_parser("install", help="install the shared Whissle model server natively (no Docker)")
     s.add_argument("--assets", default="minimal", help="minimal | voice | full | comma list (tagger,embedder,ear,...)")
     s.add_argument("--autostart", action="store_true", help="start it at login")
+    s.add_argument("--ref", default="", help="whissle-model-server branch/tag to fetch (default: its default branch; "
+                   "env LULU_WMS_REF)")
     s.set_defaults(fn=cmd_install)
     s = sub.add_parser("secrets", help="project keys held in the keychain: list | add NAME | apply | forget NAME")
     s.add_argument("action", choices=["list", "add", "apply", "forget"])
