@@ -28,7 +28,9 @@ This project includes a Lulu MCP server (42 tools) registered in `~/.claude/sett
 - `server.py` — MCP server (FastMCP, stdio transport, 42 tools)
 - `hooks/` — Claude Code hooks (UserPromptSubmit, SessionStart)
 - `hooks/shared.py` — mode detection, emotion/intent extraction, user ID resolution
-- `claude-voice/` — PTY wrapper adding voice dictation (Alt+V) to Claude Code
+- `lulu_arc/` — Lulu·Arc: local Arc models for coding (whissle-model-server client, signals, checklist, ledger, code RAG, director events + rules). `events.py` is the single source of truth for director features (the PromptingNemo-private `app_director` recipe imports it; keep keys in sync with whissle-model-server `apps/lulu-code.json`)
+- `opencode/lulu-arc.ts` — OpenCode plugin (shells out to `lulu-arc hook <name>`)
+- `claude-voice/` — PTY wrapper adding voice dictation (Alt+V) to Claude Code (`--local-ear`: on-device Arc ear)
 - `setup.sh` — one-command setup for MCP server + hooks + voice
 
 ## Development
@@ -39,4 +41,8 @@ echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":
 
 # Run setup
 ./setup.sh --claude-code
+
+# Lulu·Arc
+./venv/bin/python -m pytest -q tests      # model-server tests skip when it is not on :8100
+./venv/bin/lulu-arc status
 ```

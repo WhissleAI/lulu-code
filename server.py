@@ -1150,5 +1150,127 @@ async def set_preference(key: str, value: str) -> str:
 # Entry point
 # ---------------------------------------------------------------------------
 
+
+# =============================================================================
+# Lulu·Arc — local Arc models for coding (lulu_arc/): ledger, checklist, code
+# search, transcription, director. All local: whissle-model-server on loopback.
+# =============================================================================
+
+import sys as _sys
+from pathlib import Path as _Path
+
+_sys.path.insert(0, str(_Path(__file__).resolve().parent))
+
+
+def _arc_session(session_id: str) -> str:
+    """The most recent session file when no id is given (MCP tools do not see the hook's session id)."""
+    if session_id:
+        return session_id
+    from lulu_arc.paths import home
+    files = sorted((home() / "sessions").glob("*.json"), key=lambda p: p.stat().st_mtime)
+    return files[-1].stem if files else "default"
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def lulu_recall(query: str = "", cwd: str = "") -> str:
+    """Recall what this repository's sessions have been about: the entities (files, symbols, issues, people) most
+    related to `query` (or the most recent ones), and the project notes the user stated (decisions, constraints,
+    preferences such as "we use pnpm" or "don't touch migrations/")."""
+    from lulu_arc.ledger import Ledger
+    from lulu_arc.signals import extract
+    led = Ledger(cwd or None)
+    ents = extract(query).entities() if query else []
+    out = {"related": [v for _, v, _ in led.related(ents, k=10)] if ents else [],
+           "matches": [f"{k}:{v} ({c}x)" for k, v, c in led.search(query, 10)] if query else [],
+           "recent": [f"{k}:{v}" for k, v, _ in led.top(10)],
+           "notes": [f"#{i} [{k}] {t}" for i, k, t in led.facts(10)]}
+    led.close()
+    return json.dumps(out, indent=1)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def lulu_entities(kind: str = "", limit: int = 20, cwd: str = "") -> str:
+    """The entity ledger of this repository, best first (frequency x recency). kind: file | symbol | dir | issue |
+    url | person | term, or empty for code entities."""
+    from lulu_arc.ledger import Ledger
+    led = Ledger(cwd or None)
+    kinds = (kind,) if kind else ("file", "symbol", "dir", "issue")
+    rows = led.top(limit, kinds)
+    led.close()
+    return "\n".join(f"{k}\t{v}\t{s:.2f}" for k, v, s in rows) or "(empty)"
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False))
+async def lulu_checklist(action: str = "list", item_id: str = "", text: str = "", status: str = "done",
+                         session_id: str = "") -> str:
+    """The session checklist (built from the user's asks; verified at Stop). action: list | mark | add.
+    mark: item_id + status (open | done | verified | dropped). add: text (one ask)."""
+    from lulu_arc import checklist, session
+    from lulu_arc.signals import Ask, split_asks
+    st = session.load(_arc_session(session_id))
+    if action == "mark":
+        ok = checklist.mark(st, item_id, status)
+        session.save(st)
+        return f"{item_id} -> {status}" if ok else f"no item {item_id} (or bad status)"
+    if action == "add" and text:
+        asks = split_asks(text) or [Ask(text=text[:240], verb="do")]
+        new = checklist.add_items(st, asks, st.get("turn_index", 0))
+        session.save(st)
+        return "added: " + ", ".join(f"{i['id']}) {i['text']}" for i in new)
+    items = st.get("checklist", [])
+    return "\n".join(f"{i['id']} [{i['status']}] {i['text']}" + (f"  <- {i['evidence'][-1].get('how')}"
+                     if i["evidence"] else "") for i in items) or "(no items)"
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def lulu_search_code(query: str, k: int = 8, cwd: str = "") -> str:
+    """Where in this repository is `query` about: file:line pointers with the definitions there (hybrid: exact
+    identifiers + local embeddings). Read the files yourself afterwards."""
+    from lulu_arc import rag
+    from lulu_arc.signals import extract
+    hits = rag.query(cwd or None, query, extract(query).symbols, k=k)
+    if not hits:
+        st = rag.status(cwd or None)
+        return "no index yet: run `lulu-arc index`" if not st.get("chunks") else "no match"
+    return "\n".join(f"{h['path']}:{h['start']}-{h['end']}  {h['defs']}  (score {h['score']}, cos {h['cos']})"
+                     for h in hits)
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def lulu_transcribe(path: str, names: str = "") -> str:
+    """Transcribe a local audio file with Arc Transcriber (on device): utterances with speaker turns, dialogue act,
+    intent, device-directed score and sound events. names: optional comma list of terms to bias (symbols, people)."""
+    from lulu_arc import wms
+    p = _Path(path).expanduser()
+    if not p.is_file():
+        return f"no such file: {p}"
+    data = {"domain": "assistant"}
+    if names:
+        data["names"] = json.dumps([{"name": n.strip(), "kind": "term"} for n in names.split(",") if n.strip()])
+    headers = {"Authorization": f"Bearer {wms.token()}"} if wms.token() else {}
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(300, connect=5)) as c:
+            with open(p, "rb") as f:
+                r = await c.post(wms.base_url() + "/v1/meta", data=data, files={"audio": (p.name, f)},
+                                 headers=headers)
+        r.raise_for_status()
+        d = r.json()
+    except Exception as e:  # noqa: BLE001
+        return f"transcription failed (is the model server up? `lulu-arc status`): {e}"
+    lines = [f"[{u.get('t0', 0):.1f}-{u.get('t1', 0):.1f}] {u.get('speaker', '')}: {u.get('text', '')}"
+             for u in d.get("utterances", [])]
+    return "\n".join(lines) + f"\n(audio {d.get('audio_s')} s, {d.get('ms')} ms)"
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
+async def lulu_director_stats() -> str:
+    """How the local director is doing for this user: agreement with the rules, outcomes, the personal adapter's
+    gate results and the current mode."""
+    from lulu_arc import wms
+    from lulu_arc.paths import local_user
+    s = wms.director_stats(local_user())
+    return json.dumps(s, indent=1) if s is not None else "director unavailable (model server down or older version)"
+
+
 if __name__ == "__main__":
     mcp.run(transport=_transport)

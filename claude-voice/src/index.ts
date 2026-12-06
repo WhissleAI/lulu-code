@@ -18,7 +18,11 @@
 
 import * as pty from "node-pty"
 import { MicCapture } from "./mic.js"
-import { AsrStreamClient } from "./asr-client.js"
+import { AsrStreamClient, isArcEar, type EarName } from "./asr-client.js"
+import { execFileSync } from "node:child_process"
+import { readFileSync } from "node:fs"
+import { homedir } from "node:os"
+import { join } from "node:path"
 import { SessionContextStore } from "./metadata.js"
 import which from "which"
 
@@ -29,6 +33,7 @@ let whissleToken = process.env.WHISSLE_AUTH_TOKEN ?? ""
 let asrUrl = process.env.WHISSLE_ASR_URL
 let asrLanguage = process.env.WHISSLE_ASR_LANGUAGE
 let speakerLabels: string[] | undefined
+let localEar = /^(1|true|on)$/i.test(process.env.LULU_LOCAL_EAR ?? "")
 
 for (let i = 0; i < argv.length; i++) {
   if (argv[i] === "--token" && i + 1 < argv.length) {
@@ -37,6 +42,8 @@ for (let i = 0; i < argv.length; i++) {
     asrUrl = argv[++i]
   } else if (argv[i] === "--language" && i + 1 < argv.length) {
     asrLanguage = argv[++i]
+  } else if (argv[i] === "--local-ear") {
+    localEar = true
   } else if (argv[i] === "--speakers" && i + 1 < argv.length) {
     speakerLabels = argv[++i].split(",").map((s) => s.trim()).filter(Boolean)
   } else {
@@ -44,7 +51,33 @@ for (let i = 0; i < argv.length; i++) {
   }
 }
 
-if (!whissleToken) {
+/** The local model server (lulu-arc serve writes ~/.lulu/wms.json): its ear URL and per-install token. */
+function lulu(): { url: string; token: string } {
+  try {
+    const c = JSON.parse(readFileSync(join(process.env.LULU_HOME ?? join(homedir(), ".lulu"), "wms.json"), "utf8"))
+    return { url: c.url ?? "http://127.0.0.1:8100", token: c.token ?? "" }
+  } catch {
+    return { url: process.env.WHISSLE_MODEL_SERVER ?? "http://127.0.0.1:8100", token: process.env.WMS_TOKEN ?? "" }
+  }
+}
+
+if (localEar && !asrUrl) asrUrl = lulu().url.replace(/^http/, "ws") + "/v1/stream?ear=arc"
+const usingLocalEar = !!asrUrl && isArcEar(asrUrl)
+
+/** Project vocabulary for the ear's biasing list, from the Lulu ledger (best effort, <= 1.5 s). */
+function earNames(): EarName[] {
+  try {
+    const out = execFileSync(process.env.LULU_ARC_BIN ?? "lulu-arc", ["names", "--cwd", process.cwd()], {
+      timeout: 1500, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+    })
+    const names = JSON.parse(out)
+    return Array.isArray(names) ? names : []
+  } catch {
+    return []
+  }
+}
+
+if (!whissleToken && !usingLocalEar) {
   console.error("Warning: No Whissle token. Use --token <token> or set WHISSLE_AUTH_TOKEN.")
   console.error("Voice dictation will not work without a valid token.\n")
 }
@@ -138,11 +171,9 @@ async function startVoice() {
   writeStatus("🎙 Recording… (alt+v to stop)")
 
   mic = new MicCapture()
-  asr = new AsrStreamClient({
-    token: whissleToken,
-    url: asrUrl,
-    language: asrLanguage,
-  })
+  asr = new AsrStreamClient(usingLocalEar
+    ? { url: asrUrl, token: lulu().token, names: earNames() }
+    : { token: whissleToken, url: asrUrl, language: asrLanguage })
 
   transcriptCount = 0
   bytesSent = 0

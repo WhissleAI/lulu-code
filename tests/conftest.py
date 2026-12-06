@@ -1,0 +1,42 @@
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+LIVE = os.environ.get("LULU_TEST_SERVER", "http://127.0.0.1:8100")
+
+
+@pytest.fixture(autouse=True)
+def lulu_home(tmp_path, monkeypatch):
+    """Every test gets its own ~/.lulu, no cloud calls, no server autostart, and the model server DOWN unless a test
+    asks for the live one."""
+    monkeypatch.setenv("LULU_HOME", str(tmp_path / "lulu"))
+    monkeypatch.setenv("LULU_AUTOSTART", "0")
+    monkeypatch.setenv("WHISSLE_API_TOKEN", "")
+    monkeypatch.setenv("WHISSLE_USER_ID", "")
+    monkeypatch.setenv("LULU_USER", "test-user")
+    monkeypatch.setenv("WHISSLE_MODEL_SERVER", "http://127.0.0.1:9")
+    import lulu_arc.wms as wms
+    monkeypatch.setattr(wms, "HOME", tmp_path / "lulu")
+    yield tmp_path / "lulu"
+
+
+def live_up() -> bool:
+    import json
+    import urllib.request
+    try:
+        with urllib.request.urlopen(LIVE + "/health", timeout=1) as r:
+            return bool(json.loads(r.read()).get("models", {}).get("arc_tagger", {}).get("loaded"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+@pytest.fixture
+def live(monkeypatch):
+    if not live_up():
+        pytest.skip("live model server not reachable")
+    monkeypatch.setenv("WHISSLE_MODEL_SERVER", LIVE)
+    return LIVE
