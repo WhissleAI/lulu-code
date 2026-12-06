@@ -64,5 +64,10 @@ def test_coding_prompts_are_not_routed_to_lulu_tools(tmp_path):
               "what's the forecast accuracy of the model on the rain dataset?"]:
         o = json.loads(run("prompt-submit.py", {"session_id": "s2", "cwd": str(repo), "prompt": p}))
         assert "mcp__whissle__" not in o["hookSpecificOutput"]["additionalContext"], p
-    o = json.loads(run("prompt-submit.py", {"session_id": "s3", "cwd": str(repo), "prompt": "what's the weather in Austin?"}))
+    weather = {"session_id": "s3", "cwd": str(repo), "prompt": "what's the weather in Austin?"}
+    # Local only (no Whissle account): there are no cloud tools, so nothing is routed to them.
+    assert "mcp__whissle__" not in json.loads(run("prompt-submit.py", weather))["hookSpecificOutput"]["additionalContext"]
+    # With an account (a dummy id, cloud backend pointed at a dead port so nothing leaves the machine): routed.
+    cloud = {"WHISSLE_USER_ID": "test-device", "WHISSLE_BACKEND_URL": "http://127.0.0.1:9"}
+    o = json.loads(run("prompt-submit.py", dict(weather, session_id="s4"), cloud))
     assert "mcp__whissle__get_weather" in o["hookSpecificOutput"]["additionalContext"]

@@ -137,28 +137,34 @@ cd lulu-code
 ./setup.sh
 ```
 
-The installer will:
-1. Check prerequisites (Python 3.11+, Node.js 22+, sox, Claude Code CLI, jq)
-2. Prompt for your Whissle token (get one at [lulu.whissle.ai/access](https://lulu.whissle.ai/access))
-3. Validate the token against the Whissle gateway
-4. Set up the Python venv and MCP server
-5. Configure MCP for Claude Code, Cursor, OpenCode, and/or Claude Desktop
-6. Configure hooks for Claude Code (emotion/intent on every prompt, personality on session start)
-7. Install claude-voice dependencies and optionally symlink to PATH
+The installer, local first (no account, no token):
+1. Checks prerequisites (Python 3.11+, Claude Code CLI, jq)
+2. Sets up the Python venv and MCP server (Lulu·Arc tools)
+3. Installs the Whissle model server natively into `~/.whissle` (asks: minimal ~35 MB | voice | full), starts it
+   now and at login
+4. Configures MCP for Claude Code, Cursor, OpenCode and/or Claude Desktop, and the Claude Code hooks
 
-Restart your AI tool after setup. All tools (and hooks for Claude Code) activate automatically.
+Restart your AI tool after setup.
+
+**Voice:** use Claude Code's built-in `/voice` (hold Space to talk; needs a claude.ai login and SoX). Spoken
+prompts go through Lulu·Arc like typed ones. For offline voice on the local Arc ear, add `--voice` (claude-voice).
+
+**Whissle cloud tools** (calendar, email, contacts, Drive, research, ...): add `--cloud`; it asks for a token from
+[lulu.whissle.ai/access](https://lulu.whissle.ai/access). Without it those tools are not registered at all.
 
 ### Setup flags
 
 ```bash
-./setup.sh                  # interactive — prompts for everything
+./setup.sh                  # interactive: pick clients
 ./setup.sh --all            # configure all clients at once
 ./setup.sh --claude-code    # Claude Code only
 ./setup.sh --cursor         # Cursor only
 ./setup.sh --claude-desktop # Claude Desktop only
 ./setup.sh --opencode       # OpenCode only
-./setup.sh --mcp-only       # skip voice setup (no Node.js/sox needed)
-./setup.sh --voice-only     # skip MCP server setup
+./setup.sh --cloud          # also the Whissle cloud tools (token)
+./setup.sh --voice          # also claude-voice (offline voice, Node.js + sox)
+./setup.sh --voice-only     # only claude-voice
+./setup.sh --no-arc         # skip Lulu·Arc
 ```
 
 ## Text hooks

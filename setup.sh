@@ -9,11 +9,13 @@
 #   ./setup.sh --cursor         # Cursor only
 #   ./setup.sh --claude-desktop # Claude Desktop only
 #   ./setup.sh --opencode       # OpenCode only
-#   ./setup.sh --mcp-only       # skip voice prerequisites + install
+#   ./setup.sh --cloud          # also connect the Whissle cloud tools (calendar, email, ...): asks for a token
+#   ./setup.sh --voice          # also install claude-voice (offline voice via the local Arc ear)
 #   ./setup.sh --voice-only     # skip MCP server installation
 #   ./setup.sh --no-arc         # skip Lulu·Arc (local Arc models: ledger, checklists, code RAG, director)
 #
-# Environment variables (skip prompts):
+# Local first: no account and no token needed. Voice works with Claude Code's own /voice.
+# Environment variables (skip prompts; a token here turns --cloud on):
 #   WHISSLE_API_TOKEN, WHISSLE_USER_ID, WHISSLE_USER_NAME, WHISSLE_LOCATION
 # ──────────────────────────────────────────────────────────────────────────────
 
@@ -47,9 +49,11 @@ DO_CURSOR=false
 DO_CLAUDE_DESKTOP=false
 DO_OPENCODE=false
 INTERACTIVE=true
-SKIP_VOICE=false
+SKIP_VOICE=true          # claude-voice is opt-in (--voice): Claude Code has /voice built in
 SKIP_MCP=false
 DO_ARC=true
+CLOUD=false
+[ -n "${WHISSLE_API_TOKEN:-}${WHISSLE_USER_ID:-}" ] && CLOUD=true
 
 for arg in "$@"; do
   case "$arg" in
@@ -59,7 +63,9 @@ for arg in "$@"; do
     --claude-desktop) DO_CLAUDE_DESKTOP=true; INTERACTIVE=false ;;
     --opencode)       DO_OPENCODE=true; INTERACTIVE=false ;;
     --mcp-only)       SKIP_VOICE=true ;;
-    --voice-only)     SKIP_MCP=true ;;
+    --voice)          SKIP_VOICE=false ;;
+    --cloud)          CLOUD=true ;;
+    --voice-only)     SKIP_MCP=true; SKIP_VOICE=false ;;
     --no-arc)         DO_ARC=false ;;
     --help|-h)
       echo "Usage: ./setup.sh [flags]"
@@ -70,12 +76,13 @@ for arg in "$@"; do
       echo "  --cursor           Cursor only"
       echo "  --claude-desktop   Claude Desktop only"
       echo "  --opencode         OpenCode only"
-      echo "  --mcp-only         Skip voice (claude-voice) setup"
+      echo "  --cloud            Also connect the Whissle cloud tools (asks for a token)"
+      echo "  --voice            Also install claude-voice (offline voice, local Arc ear)"
       echo "  --voice-only       Skip MCP server setup"
       echo "  --no-arc           Skip Lulu·Arc (local Arc models for coding)"
       echo ""
-      echo "Sets up the Lulu MCP server (42 tools) and claude-voice"
-      echo "(Alt+V voice dictation) for your AI coding tools."
+      echo "Sets up Lulu·Arc (local models for coding: no account needed) for your AI"
+      echo "coding tools; --cloud adds the Whissle cloud tools, --voice adds claude-voice."
       exit 0 ;;
   esac
 done
@@ -242,7 +249,7 @@ if ! $SKIP_MCP; then
       if [ -t 0 ]; then
         echo "  Which local models?"
         echo "    1) minimal  Arc Tagger + embedder (~35 MB): intent, checklists, memory, code search"
-        echo "    2) voice    + Arc Transcriber (~420 MB): speak to Claude Code / OpenCode"
+        echo "    2) voice    + Arc Transcriber (~420 MB): offline voice (claude-voice --local-ear)"
         echo "    3) full     + Steer TTS, Arc Sound"
         echo -n "  Choice [$([ "$ARC_ASSETS" = voice ] && echo 2 || echo 1)]: "
         read -r _c
@@ -276,6 +283,7 @@ if ! $SKIP_VOICE; then
   echo ""
 fi
 
+if $CLOUD; then
 # ── Collect credentials ─────────────────────────────────────────────────────
 echo -e "${BOLD}4. Credentials${NC}"
 echo ""
@@ -372,6 +380,12 @@ mkdir -p "$TOKEN_DIR"
 chmod 600 "$TOKEN_FILE"
 ok "Credentials saved to $TOKEN_FILE"
 echo ""
+else
+  # Local first: Lulu·Arc needs no account. A saved token is left in place for a later `./setup.sh --cloud`.
+  WHISSLE_API_TOKEN=""; WHISSLE_USER_ID=""; WHISSLE_USER_NAME="${WHISSLE_USER_NAME:-}"; WHISSLE_LOCATION="${WHISSLE_LOCATION:-}"
+  info "Local only: no Whissle account needed (add the cloud tools later with ./setup.sh --cloud)"
+  echo ""
+fi
 
 # ── Choose MCP targets ──────────────────────────────────────────────────────
 if ! $SKIP_MCP; then
@@ -712,13 +726,17 @@ echo -e "${GREEN}${BOLD}Setup complete!${NC}"
 echo ""
 
 if ! $SKIP_MCP; then
-  echo "  MCP Server (42 tools):"
-  echo "    Core, Memory, Calendar, Email, Contacts, Drive, Tasks,"
-  echo "    Web Search, Finance, Media, Utilities, Navigation, Weather"
+  if $CLOUD; then
+    echo "  MCP Server: Lulu·Arc tools + Whissle cloud tools (Memory, Calendar, Email, Contacts, Drive, Tasks,"
+    echo "    Web Search, Finance, Media, Utilities, Navigation, Weather)"
+  else
+    echo "  MCP Server: Lulu·Arc tools (lulu_recall, lulu_entities, lulu_checklist, lulu_search_code,"
+    echo "    lulu_transcribe, lulu_director_stats, lulu_secrets). Cloud tools: ./setup.sh --cloud"
+  fi
   echo ""
   if $DO_CLAUDE_CODE; then
     echo "  Hooks (Claude Code):"
-    echo "    SessionStart  — loads your personality + archetype, project memory, starts the local models"
+    echo "    SessionStart  — project memory, open checklist, starts the local models (+ Lulu profile with --cloud)"
     echo "    PromptSubmit  — Arc intent + entities, checklist, code pointers, director's approach"
     if $DO_ARC; then
       echo "    PostToolUse   — checklist evidence (edits, test runs), entity ledger"
@@ -749,5 +767,13 @@ if ! $SKIP_VOICE; then
   echo ""
 fi
 
-echo "  Credentials: $TOKEN_FILE"
-echo ""
+if $SKIP_VOICE && ! $SKIP_MCP; then
+  echo "  Voice: use Claude Code's built-in voice: type /voice (hold Space to talk)."
+  echo "    Spoken prompts go through Lulu·Arc like typed ones. Offline voice: ./setup.sh --claude-code --voice"
+  echo ""
+fi
+
+if $CLOUD; then
+  echo "  Credentials: $TOKEN_FILE"
+  echo ""
+fi
