@@ -56,8 +56,8 @@ def _route_non_coding(text: str, sig, tag: dict | None) -> tuple[str, str]:
     """The old Lulu MCP routing (weather, calendar, ...), gated so coding prompts are never misrouted: no code
     entities, no coding vocabulary, short, and Arc reads a question or a request."""
     sh = _shared()
-    if not sh:
-        return "", ""
+    if not sh or not (getattr(sh, "API_TOKEN", "").startswith("wh_") or getattr(sh, "USER_ID", "")):
+        return "", ""        # no Whissle cloud account: there are no mcp__whissle__ cloud tools to route to
     if (sig.files or sig.symbols or sig.urls or sig.n_code_blocks or sig.n_errors or CODE_WORDS.search(text)
             or len(text.split()) > 30):
         return "", ""

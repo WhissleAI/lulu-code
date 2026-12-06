@@ -1151,6 +1151,11 @@ async def set_preference(key: str, value: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+# Without Whissle credentials the cloud tools above cannot work: they are dropped before the server starts (the
+# local Lulu·Arc tools below need none).
+_CLOUD = bool(API_TOKEN.startswith("wh_") or USER_ID)
+_CLOUD_TOOLS = [t.name for t in mcp._tool_manager.list_tools()]
+
 # =============================================================================
 # Lulu·Arc — local Arc models for coding (lulu_arc/): ledger, checklist, code
 # search, transcription, director. All local: whissle-model-server on loopback.
@@ -1287,6 +1292,13 @@ async def lulu_secrets(action: str = "list", file: str = ".env", names: str = ""
         return json.dumps({"forgot": [n for n in (sel or []) if v.forget(n)]})
     return json.dumps({"held": v.names(), "missing_in_" + file: v.missing(file), "wanted_by_example": v.wanted()})
 
+
+if not _CLOUD:
+    for _name in _CLOUD_TOOLS:
+        mcp.remove_tool(_name)
+    mcp._mcp_server.instructions = (
+        "Lulu·Arc: local tools for coding (project memory, checklist, code search, transcription, director, "
+        "project secrets), backed by the Whissle model server on this machine. No cloud account is connected.")
 
 if __name__ == "__main__":
     mcp.run(transport=_transport)
