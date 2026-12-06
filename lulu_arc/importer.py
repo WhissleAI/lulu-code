@@ -202,6 +202,15 @@ def run(dry_run: bool = False, include_active: bool = False, capture_secrets: bo
         rag.query, secrets.Vault.capture, wms.lease_has = rag_query, capture, lease_has
         if not dry_run:
             wms.lease_drop(lease)
+    if not dry_run:
+        from lulu_arc.ledger import Ledger
+        for root in tot["projects"]:
+            try:
+                led = Ledger(root)
+                led.prune_noise()
+                led.close()
+            except Exception:  # noqa: BLE001
+                pass
     res = {**tot, "projects": len(tot["projects"])}
     if not dry_run and fit and tot["prompts"]:
         out("fitting your personal director adapter on the imported labels ...")

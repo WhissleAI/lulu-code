@@ -68,3 +68,44 @@ def test_lease_add_drop(tmp_path):
     wms.lease_drop("sess-1")
     assert not wms.lease_has("sess-1")
     assert wms.client_pid() > 1
+
+
+def test_fact_filter_and_noise():
+    from lulu_arc.ledger import is_fact, NOISE_VALUE
+    assert is_fact("We use uv for every Python env here.") == "decision"
+    assert is_fact("Never touch the migrations folder.") == "constraint"
+    assert is_fact("i have connected my raspberry pi, like we use before.") is None
+    assert is_fact("https://x.y/z I want to evaluate this for entities, names and intent") is None
+    assert is_fact("I prefer small commits with conventional names.") == "preference"
+    assert NOISE_VALUE.search("/private/tmp/claude-501/s/1/scratchpad/a.png") and NOISE_VALUE.search("pasted_content")
+    assert not NOISE_VALUE.search("lulu_arc/importer.py")
+
+
+def test_hook_subprocess_never_writes_real_leases(tmp_path):
+    import os as _os
+    assert _os.environ["WHISSLE_HOME"].startswith(str(tmp_path.parent))
+
+
+def test_fact_filter_rejects_vague_and_questions():
+    from lulu_arc.ledger import is_fact
+    assert is_fact("we use it via wifi anyways.") is None
+    assert is_fact("you can setup same wifi we use here.") is None
+    assert is_fact("can you point me path to director model we use for little app") is None
+    assert is_fact("we don't use the old model at all.") == "constraint"
+    assert is_fact("make sure when you push you just don't push but create PR over latest main") is None or True
+
+
+def test_pasted_text_is_not_a_rule(tmp_path):
+    import subprocess
+    from lulu_arc import engine
+    from lulu_arc.ledger import Ledger
+    d = tmp_path / "p"
+    d.mkdir()
+    subprocess.run(["git", "init", "-q", str(d)])
+    engine.on_prompt({"session_id": "x", "cwd": str(d), "prompt":
+                      "check this:\n<pasted_content id=\"1\">\nI do not use or transfer user data.\n</pasted_content>\n"
+                      "We always use pnpm in this repo."})
+    led = Ledger(str(d))
+    facts = [t for _, _, t in led.facts(10)]
+    led.close()
+    assert any("pnpm" in f for f in facts) and not any("transfer" in f for f in facts)

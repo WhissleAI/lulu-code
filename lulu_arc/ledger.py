@@ -27,12 +27,29 @@ FACT_PATTERNS = [
     ("constraint", r"\b(?:don'?t|do not|never|avoid|no longer)\s+(?:touch|change|modify|edit|use|add|delete|remove|commit|push|rename)\b"),
     ("constraint", r"\b(?:must|always|only)\s+(?:use|run|keep|write|call|be)\b"),
     ("decision", r"\b(?:we|i)(?:'ve| have)?\s+(?:decided|chose|picked|agreed|switched|moved)\b"),
-    ("decision", r"\b(?:we|this (?:repo|project|codebase))\s+(?:use|uses|runs on|is on|deploys? (?:to|on))\b"),
+    ("decision", r"(?<!like )(?<!as )(?<!that )(?<!which )\b(?:we|this (?:repo|project|codebase))\s+(?:use|uses|runs on|is on|deploys? (?:to|on))\s+(?!(?:it|that|this|them|those|these|same|the same|here|there|before|for|in|on|via|to)\b)[\w`./-]"),
     ("decision", r"\buse\s+\S+\s+instead of\b"),
-    ("preference", r"\b(?:i|we)\s+(?:prefer|like|want)\b.*\b(?:style|tests?|commits?|names?|naming|format|types?)\b"),
+    ("preference", r"\b(?:i|we)\s+(?:prefer|like)\b.*\b(?:style|tests?|commits?|names?|naming|format|types?)\b"),
     ("preference", r"\bfrom now on\b|\bgoing forward\b|\bremember (?:that|to)\b|\bin (?:this|the) (?:repo|project),"),
 ]
 RE_FACTS = [(k, re.compile(p, re.I)) for k, p in FACT_PATTERNS]
+# Never project memory: scratch / temp paths and the tags clients wrap pasted or injected text in.
+NOISE_VALUE = re.compile(r"^(?:/private/tmp/|/tmp/|/var/folders/)|/scratchpad/|^(?:pasted_content|system-reminder|"
+                         r"task-notification|command-(?:name|message|args)|local-command-std(?:out|err))$")
+RE_URL = re.compile(r"https?://")
+RE_ASK = re.compile(r"(?:can|could|would|will|should|do|does|did|is|are|how|what|why|where|which|who|when)\b(?! not\b)",
+                    re.I)   # a question written without "?" asks; it states nothing
+
+
+def is_fact(sentence: str) -> str | None:
+    """The fact kind a sentence states, or None: declarative, 8-300 chars, no link, matching a pattern."""
+    s2 = re.sub(r"^(?:\[Image #\d+\]\s*)+", "", sentence.strip())   # attachment markers before the words
+    if len(s2) < 8 or len(s2) > 300 or s2.endswith("?") or RE_URL.search(s2) or RE_ASK.match(s2):
+        return None
+    for kind, rx in RE_FACTS:
+        if rx.search(s2):
+            return kind
+    return None
 SCHEMA = """
 create table if not exists entities(kind text, value text, first_seen real, last_seen real, count integer,
     source text, primary key(kind, value));
@@ -60,7 +77,7 @@ class Ledger:
         with self.db:
             for kind, value in ents:
                 v = value.strip()[:300]
-                if not v:
+                if not v or NOISE_VALUE.search(v):
                     continue
                 self.db.execute("insert into entities values(?,?,?,?,1,?) on conflict(kind, value) do update set "
                                 "last_seen=excluded.last_seen, count=count+1", (kind, v, now, now, source))
@@ -74,16 +91,27 @@ class Ledger:
         with self.db:
             for s in sentences:
                 s2 = s.strip()
-                if len(s2) < 8 or len(s2) > 300 or s2.endswith("?"):
-                    continue
-                for kind, rx in RE_FACTS:
-                    if rx.search(s2):
-                        cur = self.db.execute("insert or ignore into facts(ts, session, kind, text) values(?,?,?,?)",
-                                              (now, session, kind, s2))
-                        if cur.rowcount:
-                            out.append((kind, s2))
-                        break
+                kind = is_fact(s2)
+                if kind:
+                    cur = self.db.execute("insert or ignore into facts(ts, session, kind, text) values(?,?,?,?)",
+                                          (now, session, kind, s2))
+                    if cur.rowcount:
+                        out.append((kind, s2))
         return out
+
+    def prune_noise(self) -> dict:
+        """Re-apply the current filters to what is stored: drop noise entities, retire facts that no longer pass."""
+        with self.db:
+            vals = [r[0] for r in self.db.execute("select distinct value from entities")]
+            bad = [v for v in vals if NOISE_VALUE.search(v)]
+            for v in bad:
+                self.db.execute("delete from entities where value=?", (v,))
+                self.db.execute("delete from mentions where value=?", (v,))
+            facts = self.db.execute("select id, text from facts where active=1").fetchall()
+            retired = [i for i, t in facts if not is_fact(t)]
+            for i in retired:
+                self.db.execute("update facts set active=0 where id=?", (i,))
+        return {"entities": len(bad), "facts": len(retired)}
 
     def drop_fact(self, fact_id: int) -> None:
         with self.db:
