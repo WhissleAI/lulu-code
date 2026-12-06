@@ -23,6 +23,7 @@ def lulu_home(tmp_path, monkeypatch):
     import lulu_arc.wms as wms
     monkeypatch.setattr(wms, "HOME", tmp_path / "lulu")
     monkeypatch.setattr(wms, "WHISSLE_HOME", tmp_path / "whissle")   # never this machine's shared install
+    monkeypatch.setenv("WHISSLE_HOME", str(tmp_path / "whissle"))  # hook subprocesses too (leases, server.json)
     yield tmp_path / "lulu"
 
 

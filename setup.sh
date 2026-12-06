@@ -256,10 +256,12 @@ if ! $SKIP_MCP; then
         case "$_c" in 1) ARC_ASSETS=minimal ;; 2) ARC_ASSETS=voice ;; 3) ARC_ASSETS=full ;; esac
       fi
     fi
-    ARC_AUTOSTART="--autostart"
-    [ "${LULU_ARC_AUTOSTART:-1}" = "0" ] && ARC_AUTOSTART=""
+    # On demand (default): a Claude Code / OpenCode session starts the server, and it exits 60 s after the last
+    # session ends. LULU_ARC_AUTOSTART=1: always on instead (starts at login).
+    ARC_AUTOSTART=""
+    [ "${LULU_ARC_AUTOSTART:-0}" = "1" ] && ARC_AUTOSTART="--autostart"
     if "$LULU_ARC" install --assets "$ARC_ASSETS" $ARC_AUTOSTART; then
-      ok "Model server installed and up (~/.whissle; assets: $ARC_ASSETS)"
+      ok "Model server installed (~/.whissle; assets: $ARC_ASSETS): runs while a coding session is open"
       info "Indexing this repository's code in the background (lulu-arc index runs per project on session start)"
     elif "$LULU_ARC" serve; then
       ok "Model server up (development checkout)"
