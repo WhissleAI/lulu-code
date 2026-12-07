@@ -22,4 +22,4 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["lulu_arc"]
-include = ["server.py", "hooks/*.py", "lulu_arc/*.py"]
+include = ["server.py", "hooks/*.py", "lulu_arc/*.py", "lulu_arc/*.json"]
