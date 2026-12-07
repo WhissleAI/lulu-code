@@ -45,4 +45,8 @@ echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":
 # Lulu·Arc
 ./venv/bin/python -m pytest -q tests      # model-server tests skip when it is not on :8100
 ./venv/bin/lulu-arc status
+./venv/bin/python tests/eval/run_eval.py   # 33 labelled hard prompts (act + checklist); --rules without the server
 ```
+
+When a prompt is misread, add it to `tests/eval/cases.jsonl` first, then fix. The cases are also the director's
+hard-case set (PromptingNemo-private `recipes/app_director`).

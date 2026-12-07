@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from .signals import Signals, extract, independent_groups
+from .signals import RE_CODEBLOCK, RE_ERROR, SELF_CONTAINED, VAGUE_OBJ, Signals, _object_words, extract, independent_groups
 
 ACTS = ["DIRECT", "PLAN_FIRST", "PARALLELIZE", "CLARIFY", "EXPLAIN", "CORRECT", "CONTINUE"]
 NEEDS = ["recall_memory", "rag_context", "checklist", "verify", "tests"]
@@ -79,17 +79,36 @@ def situation(sig: Signals, n_words: int, arc: dict) -> str:
     return "plain"
 
 
-def rules(sig: Signals, n_words: int, arc: dict, turn_index: int, known_hits: int) -> tuple[str, dict]:
-    """The rules director: (act, needs). Transparent, the fallback on every turn the model does not take."""
+def asks_question(sig: Signals) -> bool:
+    """The user asks something ("can it resume our sessions?", "do we need docker? it should work without")."""
+    return any(x.rstrip().endswith("?") for x in sig.sentences)
+
+
+def vague(asks) -> bool:
+    """Too little to act on: no ask, or every ask is a verb on a pronoun / vague word ("fix it", "make it better").
+    A self-contained verb ("commit and push") is never vague."""
+    if not asks:
+        return True
+    for a in asks:
+        obj = [w for w in _object_words(a.text, a.verb) if w not in VAGUE_OBJ]
+        if a.verb in SELF_CONTAINED or obj or a.files or a.symbols:
+            return False
+    return True
+
+
+def rules(sig: Signals, n_words: int, arc: dict, turn_index: int, known_hits: int,
+          pasted: bool = False) -> tuple[str, dict]:
+    """The rules director: (act, needs). Transparent, the fallback on every turn the model does not take. `pasted`:
+    the prompt carries pasted material (an error, a log, code), which is what a short "fix this" is about."""
     asks, ind = sig.asks, independent_groups(sig.asks)
     named = bool(sig.files or sig.symbols or sig.urls or sig.issues)
     if turn_index > 0 and sig.flags["correction"] and n_words <= 40:
         act = "CORRECT"
     elif turn_index > 0 and sig.flags["continue"] and n_words <= 6:
         act = "CONTINUE"
-    elif (arc["question"] >= 0.6 or sig.flags["explain"]) and not asks:
+    elif (arc["question"] >= 0.6 or sig.flags["explain"] or asks_question(sig)) and not asks:
         act = "EXPLAIN"
-    elif n_words <= 4 and not named and not known_hits and turn_index == 0:
+    elif n_words <= 4 and not named and not known_hits and turn_index == 0 and vague(asks) and not pasted:
         act = "CLARIFY"
     elif ind >= 3 or (sig.flags["parallel"] and len(asks) >= 2):
         act = "PARALLELIZE"
@@ -108,24 +127,28 @@ def rules(sig: Signals, n_words: int, arc: dict, turn_index: int, known_hits: in
 
 
 def prompt_event(text: str, tag: dict | None, st: dict, client: str = "claude-code", emotion: str = "NEUTRAL",
-                 voice: bool = False, known_hits: int = 0, rag_top: float = 0.0) -> tuple[dict, dict]:
+                 voice: bool = False, known_hits: int = 0, rag_top: float = 0.0,
+                 full: str | None = None) -> tuple[dict, dict]:
     """(event for the director, info for the hook: signals, rules act/needs, redacted text). `st` is the session state
-    (turn_index, secs_since_prev, prev_* counters, prev_act, open/verified items), kept by the caller."""
+    (turn_index, secs_since_prev, prev_* counters, prev_act, open/verified items), kept by the caller. `text` is the
+    user's own words; `full` the whole prompt with pasted material (only its size, code blocks and errors count)."""
+    full = text if full is None else full
     sig = extract(text)
     arc = arc_read(tag)
     n_words = len(text.split())
     known = known_hits
     ents = sig.entities()
-    act, needs = rules(sig, n_words, arc, st.get("turn_index", 0), known)
+    act, needs = rules(sig, n_words, arc, st.get("turn_index", 0), known, pasted=len(full) > len(text) + 20)
     sit = situation(sig, n_words, arc)
     clean = redact(text, arc)
     ev = {
         "kind": "user_prompt", "decide": True, "situation": sit, "rules_act": act,
         "num": {
-            "n_words": n_words, "n_chars": len(text), "n_sentences": len(sig.sentences), "n_lines": text.count("\n") + 1,
+            "n_words": n_words, "n_chars": len(full), "n_sentences": len(sig.sentences), "n_lines": full.count("\n") + 1,
             "n_list_items": sig.n_list_items, "n_imperatives": len(sig.asks), "n_questions": text.count("?"),
             "n_conj": sig.n_conj, "n_file_refs": len(sig.files), "n_symbol_refs": len(sig.symbols),
-            "n_urls": len(sig.urls), "n_code_blocks": sig.n_code_blocks, "n_errors_pasted": sig.n_errors,
+            "n_urls": len(sig.urls), "n_code_blocks": len(RE_CODEBLOCK.findall(full)) // 2,
+            "n_errors_pasted": len(RE_ERROR.findall(full)),
             "n_entities": len(ents) + len(arc["entities"]), "n_entities_known": known,
             "n_entities_new": max(0, len(ents) - known), "n_persons": len(arc["persons"]), "n_numbers": arc["numbers"],
             "n_pii": len(arc["pii"]), "arc_command": arc["command"], "arc_question": arc["question"],
