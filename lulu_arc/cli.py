@@ -60,30 +60,93 @@ def _installed_repo() -> str | None:
         return None
 
 
-def cmd_install(a) -> int:
-    """Install the shared Whissle model server natively (no Docker): fetch its code if needed, then its own
-    install.py builds the native engines, downloads the chosen weights, writes ~/.whissle/server.json, starts it."""
-    repo = find_wms()
-    if repo is not None and WMS_SRC in repo.parents and (WMS_SRC / ".git").exists():
-        # Lulu's own copy of the server: bring it up to date before (re)installing.
-        subprocess.run(["git", "-C", str(WMS_SRC), "pull", "-q", "--ff-only"])
-    if repo is None or not (repo / "install.py").exists():
-        WMS_SRC.parent.mkdir(parents=True, exist_ok=True)
-        print(f"fetching whissle-model-server into {WMS_SRC}")
-        import shutil
-        ref = a.ref or os.environ.get("LULU_WMS_REF") or ""
-        br = ["--branch", ref] if ref else []
-        if shutil.which("gh"):
-            cmd = ["gh", "repo", "clone", WMS_GIT, str(WMS_SRC), "--", "--depth", "1", *br]
-        else:
-            cmd = ["git", "clone", "--depth", "1", *br, f"https://github.com/{WMS_GIT}.git", str(WMS_SRC)]
+RELEASE = Path(__file__).with_name("server_release.json")
+
+
+def _pinned() -> dict:
+    return json.loads(RELEASE.read_text())
+
+
+def _package_commit() -> str | None:
+    try:
+        return json.loads((WMS_SRC / "RELEASE.json").read_text()).get("commit")
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def fetch_package(rel: dict | None = None) -> Path:
+    """Download the server package pinned in server_release.json (a public link: no GitHub access needed), check its
+    sha256 before unpacking, and put it at ~/.whissle/src/whissle-model-server (replacing an older package)."""
+    import hashlib
+    import shutil
+    import tarfile
+    import tempfile
+    import urllib.request
+    rel = rel or _pinned()
+    WMS_SRC.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=WMS_SRC.parent) as tmp:
+        tgz = Path(tmp) / "server.tar.gz"
+        print(f"downloading whissle-model-server {rel['version']} ({rel['commit']}, {rel['size'] / 1e6:.1f} MB)")
+        req = urllib.request.Request(rel["url"], headers={"User-Agent": "lulu-code"})
+        h = hashlib.sha256()
+        with urllib.request.urlopen(req, timeout=120) as r, open(tgz, "wb") as f:   # noqa: S310 (pinned url)
+            while chunk := r.read(1 << 20):
+                h.update(chunk)
+                f.write(chunk)
+        if h.hexdigest() != rel["sha256"]:
+            raise IOError(f"server package sha256 {h.hexdigest()[:12]}..., expected {rel['sha256'][:12]}...")
+        out = Path(tmp) / "x"
+        with tarfile.open(tgz) as tar:
+            for m in tar.getmembers():
+                if m.issym() or m.islnk() or m.name.startswith("/") or ".." in Path(m.name).parts:
+                    raise IOError(f"server package: unsafe entry {m.name}")
+            tar.extractall(out)   # noqa: S202 (members checked above)
+        new = out / "whissle-model-server"
+        if not (new / "wms" / "install.py").exists():
+            raise IOError("server package: no whissle-model-server/wms/install.py inside")
         if WMS_SRC.exists():
-            cmd = ["git", "-C", str(WMS_SRC), "pull", "--ff-only"]
-        if subprocess.run(cmd).returncode != 0:
-            print(f"could not fetch {WMS_GIT} (it needs WhissleAI access: `gh auth login`), or set LULU_WMS_REPO",
-                  file=sys.stderr)
+            shutil.rmtree(WMS_SRC)
+        shutil.move(str(new), str(WMS_SRC))
+    return WMS_SRC / "wms"
+
+
+def _git_fetch(ref: str) -> int:
+    import shutil
+    br = ["--branch", ref] if ref else []
+    if shutil.which("gh"):
+        cmd = ["gh", "repo", "clone", WMS_GIT, str(WMS_SRC), "--", "--depth", "1", *br]
+    else:
+        cmd = ["git", "clone", "--depth", "1", *br, f"https://github.com/{WMS_GIT}.git", str(WMS_SRC)]
+    if WMS_SRC.exists():
+        shutil.rmtree(WMS_SRC)
+    return subprocess.run(cmd).returncode
+
+
+def cmd_install(a) -> int:
+    """Install the shared Whissle model server natively (no Docker): get its code if needed, then its own
+    install.py builds the native engines, downloads the chosen weights, writes ~/.whissle/server.json, starts it.
+
+    The code comes from the package pinned in server_release.json (public, sha256-checked), so no access to the
+    private repo is needed. A git checkout at ~/.whissle/src is pulled instead, and --ref (or LULU_WMS_REF) clones a
+    branch for Whissle developers; LULU_WMS_REPO points at a checkout of your own."""
+    repo = find_wms()
+    ref = a.ref or os.environ.get("LULU_WMS_REF") or ""
+    ours = repo is None or WMS_SRC in repo.parents
+    if ours and ref:
+        print(f"fetching whissle-model-server ({ref}) from GitHub into {WMS_SRC}")
+        if _git_fetch(ref) != 0:
+            print(f"could not fetch {WMS_GIT}: it needs WhissleAI access (`gh auth login`)", file=sys.stderr)
             return 2
         repo = WMS_SRC / "wms"
+    elif ours and (WMS_SRC / ".git").exists():
+        subprocess.run(["git", "-C", str(WMS_SRC), "pull", "-q", "--ff-only"])
+        repo = WMS_SRC / "wms"
+    elif ours and (repo is None or _package_commit() != _pinned()["commit"]):
+        try:
+            repo = fetch_package()
+        except Exception as e:  # noqa: BLE001
+            print(f"could not get the model server package: {e}", file=sys.stderr)
+            return 2
     cmd = [sys.executable if sys.version_info >= (3, 11) else "python3", str(repo / "install.py"),
            "--assets", a.assets, "-y"]
     if a.autostart:
@@ -333,8 +396,8 @@ def main(argv=None) -> int:
     s.add_argument("--assets", default="minimal", help="minimal | voice | full | comma list (tagger,embedder,ear,...)")
     s.add_argument("--autostart", action="store_true",
                    help="always on (start at login); default: on demand, runs while a coding session is open")
-    s.add_argument("--ref", default="", help="whissle-model-server branch/tag to fetch (default: its default branch; "
-                   "env LULU_WMS_REF)")
+    s.add_argument("--ref", default="", help="Whissle developers: clone this whissle-model-server branch/tag from "
+                   "GitHub instead of the pinned package (env LULU_WMS_REF)")
     s.set_defaults(fn=cmd_install)
     s = sub.add_parser("secrets", help="project keys held in the keychain: list | add NAME | apply | forget NAME")
     s.add_argument("action", choices=["list", "add", "apply", "forget"])

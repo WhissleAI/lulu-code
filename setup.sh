@@ -241,8 +241,9 @@ if ! $SKIP_MCP; then
     echo -e "${BOLD}2b. Lulu·Arc (local Arc models)${NC}"
     echo ""
     LULU_ARC="$VENV_DIR/bin/lulu-arc"
-    # The shared Whissle model server, installed natively (no Docker) into ~/.whissle: native engines built with
-    # CMake (or taken from an installed Outpost Luna), only the weights you pick downloaded, started now and at login.
+    # The shared Whissle model server, installed natively (no Docker) into ~/.whissle from the public package pinned
+    # in lulu_arc/server_release.json: native engines built with CMake (or taken from an installed Outpost Luna),
+    # only the weights you pick downloaded.
     ARC_ASSETS="${LULU_ARC_ASSETS:-}"
     if [ -z "$ARC_ASSETS" ]; then
       if $SKIP_VOICE; then ARC_ASSETS=minimal; else ARC_ASSETS=voice; fi
@@ -260,6 +261,17 @@ if ! $SKIP_MCP; then
     # session ends. LULU_ARC_AUTOSTART=1: always on instead (starts at login).
     ARC_AUTOSTART=""
     [ "${LULU_ARC_AUTOSTART:-0}" = "1" ] && ARC_AUTOSTART="--autostart"
+    if ! command -v uv >/dev/null 2>&1; then
+      warn "The model server needs uv (its Python env manager): https://docs.astral.sh/uv/"
+      if [ -t 0 ]; then
+        echo -n "  Install uv now with its official installer? [Y/n]: "
+        read -r _u
+        if [ -z "$_u" ] || [ "$_u" = y ] || [ "$_u" = Y ]; then
+          curl -LsSf https://astral.sh/uv/install.sh | sh && export PATH="$HOME/.local/bin:$PATH"
+        fi
+      fi
+    fi
+    command -v cmake >/dev/null 2>&1 || info "No CMake: the native engines are taken from Outpost Luna if installed, else skipped (brew install cmake)"
     if "$LULU_ARC" install --assets "$ARC_ASSETS" $ARC_AUTOSTART; then
       ok "Model server installed (~/.whissle; assets: $ARC_ASSETS): runs while a coding session is open"
       info "Indexing this repository's code in the background (lulu-arc index runs per project on session start)"

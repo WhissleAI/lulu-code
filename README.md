@@ -60,7 +60,7 @@ Three layers:
 ## Lulu·Arc: local intelligence for coding agents
 
 Lulu·Arc puts Whissle's on-device models in front of the coding agent on every turn. They are Arc Tagger, Arc
-Transcriber and a small embedder, served by [whissle-model-server](../../whissle-model-server) on loopback. The
+Transcriber and a small embedder, served by the Whissle model server on loopback. The
 agent (Claude Code, OpenCode) still does the reasoning. Arc does the fast, synchronous reading around it: what was
 asked, what it names, what was decided before, and whether it got done.
 
@@ -137,14 +137,19 @@ cd lulu-code
 ./setup.sh
 ```
 
-The installer, local first (no account, no token):
+Needs Python 3.11+, [uv](https://docs.astral.sh/uv/), and CMake with a C compiler (Xcode Command Line Tools on a
+Mac) for the native engines. The installer, local first (no account, no token):
 1. Checks prerequisites (Python 3.11+, Claude Code CLI, jq)
 2. Sets up the Python venv and MCP server (Lulu·Arc tools)
-3. Installs the Whissle model server natively into `~/.whissle` (asks: minimal ~35 MB | voice | full), starts it
-   now and at login
+3. Installs the Whissle model server natively into `~/.whissle` (asks: minimal ~35 MB | voice | full). Its code is
+   a 2.6 MB package pinned in `lulu_arc/server_release.json` and checked by sha256; the models you pick and the
+   built-in director come with it. No GitHub access is needed. The server runs while a coding session is open
+   and stops a minute after the last one closes (`LULU_ARC_AUTOSTART=1` keeps it always on)
 4. Configures MCP for Claude Code, Cursor, OpenCode and/or Claude Desktop, and the Claude Code hooks
 
-Restart your AI tool after setup.
+Restart your AI tool after setup. Update later with `git pull && ./venv/bin/lulu-arc install`: it downloads a newer
+server package when `server_release.json` pins one. Whissle developers can run the private repo instead:
+`lulu-arc install --ref main` (needs `gh auth login` with WhissleAI access) or `LULU_WMS_REPO=<checkout>/wms`.
 
 **Voice:** use Claude Code's built-in `/voice` (hold Space to talk; needs a claude.ai login and SoX). Spoken
 prompts go through Lulu·Arc like typed ones. For offline voice on the local Arc ear, add `--voice` (claude-voice).
