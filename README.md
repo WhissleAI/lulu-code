@@ -347,3 +347,11 @@ Remove the `whissle` entry from `mcpServers` in `~/.claude.json` and `~/.claude/
 **Cursor:** Remove the `whissle` entry from `~/.cursor/mcp.json`.
 
 **OpenCode:** Remove the `whissle` entry from the `mcp` section in `~/.config/opencode/opencode.json`.
+
+## Licence
+
+Lulu Code is licensed under CC BY-NC 4.0 plus the Whissle terms in [LICENSE](LICENSE): non-commercial use only.
+Commercial use needs a separate written licence from Whissle Inc. (https://whissle.ai).
+
+The models and services it downloads or connects to (Arc Tagger, Arc Transcriber, Arc Sound and the Whissle model
+server) keep their own licences. Third-party components keep theirs too: see [NOTICE](NOTICE).

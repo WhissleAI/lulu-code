@@ -1,0 +1,18 @@
+Lulu Code
+Copyright (c) 2026 Whissle Inc. Licensed under the Creative Commons Attribution-NonCommercial 4.0 International License
+(CC BY-NC 4.0) and the Whissle terms in LICENSE; commercial use requires a separate written licence from Whissle Inc.
+(https://whissle.ai).
+
+Whissle models and services that Lulu Code downloads or connects to keep their own licences (Arc Tagger, Arc
+Transcriber and Arc Sound: CC BY-NC 4.0 plus Whissle terms; the Whissle model server: private to Whissle Inc., no public licence).
+None of them is included in this repository.
+
+Third-party components keep their own licences. None is included in this repository; they are installed by pip or
+npm:
+
+- MCP Python SDK (mcp), MIT License.
+- HTTPX (httpx), BSD 3-Clause License.
+- NumPy (numpy), BSD 3-Clause License.
+- node-pty (claude-voice), MIT License.
+- tsx (claude-voice), MIT License.
+- which (claude-voice), ISC License.
